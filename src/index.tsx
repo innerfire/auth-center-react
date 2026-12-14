@@ -36,8 +36,10 @@ export {
   useOptionalAccountCenterAuth,
   useAccountCenterAdapter,
   createDirectGatewayAdapter,
+  sanitizeSameOriginRedirect,
 } from "./spa";
 export type {
+  SanitizeRedirectOptions,
   AccountCenterAuthApi,
   AccountCenterAuthStatus,
   AccountCenterCasdoorConfig,

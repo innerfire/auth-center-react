@@ -44,7 +44,7 @@ export function validateAccountCenterSpaConfig(config: AccountCenterSpaConfig): 
       throw new Error("account-center authorizationEndpoint must use HTTPS outside localhost");
     }
   }
-  if (callback.protocol !== "https:" && callback.hostname !== "localhost" && !callback.hostname.endsWith(".localhost")) {
-    throw new Error("account-center redirectUri must use HTTPS outside localhost");
+  if (callback.protocol !== "https:" && callback.protocol !== "http:") {
+    throw new Error("account-center redirectUri must use HTTP or HTTPS");
   }
 }

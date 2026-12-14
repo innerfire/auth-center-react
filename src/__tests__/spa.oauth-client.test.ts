@@ -182,4 +182,76 @@ describe("AccountCenterOAuthClient", () => {
     expect(store.getState().tokens).toBeNull();
     expect(store.getState().status).toBe("unauthenticated");
   });
+
+  it("sanitizes open redirects and login paths to root", async () => {
+    const location = mockLocationAssign();
+    try {
+      for (const bad of ["/\\evil.com", "//evil.com", "https://evil.com/x", "/login?foo=1"]) {
+        sessionStorage.clear();
+        const { client } = createClient();
+        void client.login(bad);
+        await vi.waitFor(() => expect(sessionStorage.getItem("oauth-test:pkce")).not.toBeNull());
+        const pending = JSON.parse(sessionStorage.getItem("oauth-test:pkce")!) as { redirectTo: string };
+        expect(pending.redirectTo).toBe("/");
+      }
+    } finally {
+      location.restore();
+    }
+  });
+
+  it("flushes encrypted token persistence before navigating on callback", async () => {
+    const current = window.location;
+    let storageCountAtReplace = 0;
+    const replace = vi.fn(() => {
+      storageCountAtReplace = localStorage.length;
+    });
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        origin: current.origin,
+        pathname: "/login/callback",
+        search: "?code=valid-code&state=valid-state",
+        href: `${current.origin}/login/callback?code=valid-code&state=valid-state`,
+        assign: vi.fn(),
+        replace,
+      },
+    });
+    try {
+      const { client } = createClient();
+      sessionStorage.setItem("oauth-test:pkce", JSON.stringify({
+        state: "valid-state",
+        verifier: "pkce-verifier",
+        redirectTo: "/chat/agent-1?from=share&new=1",
+        createdAt: Date.now(),
+      }));
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+        access_token: "callback-token",
+        refresh_token: "callback-refresh",
+        expires_in: 3600,
+      }), { status: 200 })));
+
+      await expect(client.handleCallback()).resolves.toBe(true);
+      expect(replace).toHaveBeenCalledWith("/chat/agent-1?from=share&new=1");
+      expect(storageCountAtReplace).toBeGreaterThan(0);
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: current });
+    }
+  });
+
+  it("preserves redirect target in callback error URL when token exchange fails", async () => {
+    const { client } = createClient();
+    window.history.replaceState({}, "", "/login/callback?code=valid-code&state=valid-state");
+    sessionStorage.setItem("oauth-test:pkce", JSON.stringify({
+      state: "valid-state",
+      verifier: "pkce-verifier",
+      redirectTo: "/chat/agent-1?from=share&new=1",
+      createdAt: Date.now(),
+    }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 500 })));
+
+    await expect(client.handleCallback()).rejects.toThrow("Casdoor token exchange failed");
+    expect(client.getCallbackErrorUrl()).toBe(
+      "/login?error=oauth_callback_failed&redirect=%2Fchat%2Fagent-1%3Ffrom%3Dshare%26new%3D1",
+    );
+  });
 });

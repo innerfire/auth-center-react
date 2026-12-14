@@ -12,6 +12,19 @@ interface CipherRecord {
   ciphertext: string;
 }
 
+interface PlainRecord {
+  version: 0;
+  raw: string;
+}
+
+function isSubtleCryptoSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof crypto !== "undefined" &&
+    Boolean(crypto.subtle && typeof crypto.subtle.generateKey === "function")
+  );
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -83,12 +96,16 @@ function getEncryptionKey(keyName: string): Promise<CryptoKey> {
   return pending;
 }
 
+export interface EncryptedStateStorage extends StateStorage {
+  flush(): Promise<void>;
+}
+
 /**
  * Zustand StateStorage backed by AES-GCM ciphertext in localStorage.
  * The non-extractable AES key is stored separately as a CryptoKey in IndexedDB.
  * This protects tokens at rest, but cannot protect them from executing XSS.
  */
-export function createEncryptedStateStorage(vaultName: string): StateStorage {
+export function createEncryptedStateStorage(vaultName: string): EncryptedStateStorage {
   const storageKey = `${CIPHER_PREFIX}${vaultName}`;
   let writeChain = Promise.resolve();
 
@@ -98,15 +115,26 @@ export function createEncryptedStateStorage(vaultName: string): StateStorage {
       const serialized = window.localStorage.getItem(storageKey);
       if (!serialized) return null;
       try {
-        const record = JSON.parse(serialized) as CipherRecord;
-        if (record.version !== 1) return null;
-        const key = await getEncryptionKey(vaultName);
-        const plaintext = await crypto.subtle.decrypt(
-          { name: "AES-GCM", iv: base64ToBytes(record.iv) },
-          key,
-          base64ToBytes(record.ciphertext),
-        );
-        return new TextDecoder().decode(plaintext);
+        const record = JSON.parse(serialized);
+        if (record && record.version === 0 && typeof record.raw === "string") {
+          return record.raw;
+        }
+        if (record && record.version === 1 && typeof record.iv === "string" && typeof record.ciphertext === "string") {
+          if (!isSubtleCryptoSupported()) {
+            return null;
+          }
+          const key = await getEncryptionKey(vaultName);
+          const plaintext = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: base64ToBytes(record.iv) },
+            key,
+            base64ToBytes(record.ciphertext),
+          );
+          return new TextDecoder().decode(plaintext);
+        }
+        if (record && typeof record === "object" && ("state" in record || "version" in record)) {
+          return serialized;
+        }
+        return null;
       } catch {
         if (typeof window !== "undefined") {
           window.localStorage.removeItem(storageKey);
@@ -118,6 +146,15 @@ export function createEncryptedStateStorage(vaultName: string): StateStorage {
     async setItem(_name: string, value: string): Promise<void> {
       if (typeof window === "undefined") return;
       writeChain = writeChain.catch(() => undefined).then(async () => {
+        if (!isSubtleCryptoSupported()) {
+          const record: PlainRecord = {
+            version: 0,
+            raw: value,
+          };
+          window.localStorage.setItem(storageKey, JSON.stringify(record));
+          return;
+        }
+
         const key = await getEncryptionKey(vaultName);
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ciphertext = await crypto.subtle.encrypt(
@@ -140,6 +177,10 @@ export function createEncryptedStateStorage(vaultName: string): StateStorage {
         if (typeof window !== "undefined") window.localStorage.removeItem(storageKey);
       });
       await writeChain;
+    },
+
+    flush(): Promise<void> {
+      return writeChain.catch(() => undefined);
     },
   };
 }

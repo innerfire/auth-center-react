@@ -1,6 +1,7 @@
 import { createAccountCenterAuthScope, type AccountCenterAuthScope } from "../auth-scope";
 import { AccountCenterError } from "../error";
 import { decodeGatewayProfile, type GatewayProfilePatch } from "../gateway-profile";
+import { sanitizeSameOriginRedirect } from "./redirect";
 import type {
   AccountCenterAdapter,
   AccountProfile,
@@ -70,6 +71,7 @@ export function buildCasdoorLogoutUrl(
   applicationName: string,
   afterLogoutPath: string,
   reason: LogoutReason = "logout",
+  redirectTo?: string,
 ): string {
   if (typeof window === "undefined") {
     throw new AccountCenterError({ code: "BROWSER_REQUIRED", message: "退出操作需要浏览器环境", retryable: false });
@@ -78,9 +80,14 @@ export function buildCasdoorLogoutUrl(
     `/cas/${encodeURIComponent(applicationOwner)}/${encodeURIComponent(applicationName)}/logout`,
     casdoorOrigin,
   );
-  const serviceUrl = new URL(afterLogoutPath, window.location.origin);
+  const servicePath = sanitizeSameOriginRedirect(afterLogoutPath, { allowLoginPath: true }) ?? "/login";
+  const serviceUrl = new URL(servicePath, window.location.origin);
   serviceUrl.searchParams.set("reason", reason);
   serviceUrl.searchParams.set("auto", "0");
+  const safeRedirect = sanitizeSameOriginRedirect(redirectTo);
+  if (safeRedirect && safeRedirect !== "/") {
+    serviceUrl.searchParams.set("redirect", safeRedirect);
+  }
   logoutUrl.searchParams.set("service", serviceUrl.toString());
   return logoutUrl.toString();
 }
@@ -90,6 +97,7 @@ function buildGatewayLogoutUrl(
   casdoorOrigin: string,
   afterLogoutPath: string,
   reason: LogoutReason,
+  redirectTo?: string,
 ): string | undefined {
   const redirectUrl = (body as { redirectUrl?: unknown } | null)?.redirectUrl;
   if (typeof redirectUrl !== "string") return undefined;
@@ -110,9 +118,14 @@ function buildGatewayLogoutUrl(
     return undefined;
   }
 
-  const serviceUrl = new URL(afterLogoutPath, window.location.origin);
+  const servicePath = sanitizeSameOriginRedirect(afterLogoutPath, { allowLoginPath: true }) ?? "/login";
+  const serviceUrl = new URL(servicePath, window.location.origin);
   serviceUrl.searchParams.set("reason", reason);
   serviceUrl.searchParams.set("auto", "0");
+  const safeRedirect = sanitizeSameOriginRedirect(redirectTo);
+  if (safeRedirect && safeRedirect !== "/") {
+    serviceUrl.searchParams.set("redirect", safeRedirect);
+  }
   logoutUrl.searchParams.set("service", serviceUrl.toString());
   return logoutUrl.toString();
 }
@@ -138,7 +151,7 @@ async function gatewayError(response: Response): Promise<AccountCenterError> {
 }
 
 export function createDirectGatewayAdapter(options: DirectGatewayAdapterOptions): AccountCenterAdapter & {
-  logout(reason?: LogoutReason): Promise<LogoutResult>;
+  logout(reason?: LogoutReason, redirectTo?: string): Promise<LogoutResult>;
 } {
   const capabilities = Object.freeze({
     avatarUpload: options.capabilities?.avatarUpload ?? false,
@@ -241,13 +254,14 @@ export function createDirectGatewayAdapter(options: DirectGatewayAdapterOptions)
       return { ok: true, reauthRequired: true };
     },
 
-    async logout(reason: LogoutReason = "logout") {
+    async logout(reason: LogoutReason = "logout", redirectTo?: string) {
       const fallbackLogoutUrl = buildCasdoorLogoutUrl(
         options.casdoorOrigin,
         options.casdoorApplicationOwner,
         options.casdoorApplicationName,
         options.afterLogoutPath ?? "/login",
         reason,
+        redirectTo,
       );
       let logoutUrl = fallbackLogoutUrl;
       try {
@@ -258,6 +272,7 @@ export function createDirectGatewayAdapter(options: DirectGatewayAdapterOptions)
           options.casdoorOrigin,
           options.afterLogoutPath ?? "/login",
           reason,
+          redirectTo,
         ) ?? fallbackLogoutUrl;
       } catch {
         // Missing tokens, invalid responses and upstream failures use the

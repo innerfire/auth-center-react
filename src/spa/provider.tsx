@@ -9,18 +9,25 @@ import { createAccountCenterAuthStore } from "./auth-store";
 import { validateAccountCenterSpaConfig } from "./config";
 import { buildCasdoorLogoutUrl, createDirectGatewayAdapter } from "./direct-gateway-adapter";
 import { AccountCenterOAuthClient } from "./oauth-client";
+import { getCurrentRedirectTarget, sanitizeSameOriginRedirect } from "./redirect";
 import type { AccountCenterAuthApi, AccountCenterSpaConfig } from "./types";
 
 interface AccountCenterSpaContextValue extends AccountCenterAuthApi {
   adapter: AccountCenterAdapter;
+  getCallbackErrorUrl: () => string;
 }
 
 const AccountCenterSpaContext = createContext<AccountCenterSpaContextValue | null>(null);
 
-function localExitPath(afterLogout: string, reason: "logout" | "unauthorized"): string {
-  const url = new URL(afterLogout, window.location.origin);
+function localExitPath(afterLogout: string, reason: "logout" | "unauthorized", redirectTo?: string): string {
+  const safePath = sanitizeSameOriginRedirect(afterLogout, { allowLoginPath: true }) ?? "/login";
+  const url = new URL(safePath, window.location.origin);
   url.searchParams.set("reason", reason);
   url.searchParams.set("auto", "0");
+  const safeRedirect = sanitizeSameOriginRedirect(redirectTo);
+  if (safeRedirect && safeRedirect !== "/") {
+    url.searchParams.set("redirect", safeRedirect);
+  }
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
@@ -81,25 +88,36 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
 
   const logout = useCallback(async () => {
     if (typeof window === "undefined") return;
+    const redirectTarget = getCurrentRedirectTarget({ stripSession: true });
     window.dispatchEvent(new CustomEvent("auth:exit-start", { detail: { reason: "logout" } }));
-    let destination = localExitPath(config.routes?.afterLogout ?? "/login", "logout");
+    let destination = localExitPath(
+      config.routes?.afterLogout ?? "/login",
+      "logout",
+      redirectTarget,
+    );
     try {
-      const result = await resources.adapter.logout();
+      const result = await resources.adapter.logout("logout", redirectTarget);
       destination = result.logoutUrl || destination;
     } catch {
       resources.oauth.clear();
     } finally {
+      await resources.store.flushPersistence();
       window.location.assign(destination);
     }
-  }, [config.routes?.afterLogout, resources.adapter, resources.oauth]);
+  }, [config.routes?.afterLogout, resources.adapter, resources.oauth, resources.store]);
 
   useEffect(() => {
     const handleUnauthorized = () => {
       if (unauthorizedLogoutRef.current) return;
       unauthorizedLogoutRef.current = true;
+      const redirectTarget = getCurrentRedirectTarget({ stripSession: false });
       window.dispatchEvent(new CustomEvent("auth:exit-start", { detail: { reason: "unauthorized" } }));
-      let destination = localExitPath(config.routes?.afterLogout ?? "/login", "unauthorized");
-      void resources.adapter.logout("unauthorized").then((result) => {
+      let destination = localExitPath(
+        config.routes?.afterLogout ?? "/login",
+        "unauthorized",
+        redirectTarget,
+      );
+      void resources.adapter.logout("unauthorized", redirectTarget).then((result) => {
         destination = result.logoutUrl || destination;
       }).catch(() => {
         try {
@@ -109,12 +127,14 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
             config.casdoor.applicationName,
             config.routes?.afterLogout ?? "/login",
             "unauthorized",
+            redirectTarget,
           );
         } catch {
           // Invalid front-channel configuration must not prevent local exit.
         }
-      }).finally(() => {
+      }).finally(async () => {
         resources.oauth.clear();
+        await resources.store.flushPersistence();
         window.location.replace(destination);
       });
     };
@@ -125,8 +145,15 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
     config.casdoor.applicationOwner,
     config.casdoor.authorizationEndpoint,
     config.routes?.afterLogout,
+    resources.adapter,
     resources.oauth,
+    resources.store,
   ]);
+
+  const getCallbackErrorUrl = useCallback(
+    () => resources.oauth.getCallbackErrorUrl(config.routes?.afterLogout ?? "/login"),
+    [config.routes?.afterLogout, resources.oauth],
+  );
 
   const value = useMemo<AccountCenterSpaContextValue>(() => ({
     adapter: resources.adapter,
@@ -135,7 +162,8 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
     logout,
     handleCallback,
     getAccessToken,
-  }), [getAccessToken, handleCallback, login, logout, resources.adapter, status]);
+    getCallbackErrorUrl,
+  }), [getAccessToken, getCallbackErrorUrl, handleCallback, login, logout, resources.adapter, status]);
 
   return (
     <AccountCenterSpaContext.Provider value={value}>
@@ -165,11 +193,13 @@ export function useOptionalAccountCenterAdapter(): AccountCenterAdapter | undefi
 }
 
 export function AccountCenterCallback() {
-  const { handleCallback } = useAccountCenterAuth();
+  const value = useContext(AccountCenterSpaContext);
+  if (!value) throw new Error("AccountCenterCallback must be used inside AccountCenterProvider");
+  const { handleCallback, getCallbackErrorUrl } = value;
   useEffect(() => {
     void handleCallback().catch(() => {
-      window.location.replace("/login?error=oauth_callback_failed");
+      window.location.replace(getCallbackErrorUrl());
     });
-  }, [handleCallback]);
+  }, [getCallbackErrorUrl, handleCallback]);
   return null;
 }

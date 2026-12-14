@@ -70,4 +70,18 @@ describe("validateAccountCenterSpaConfig", () => {
     valid.casdoor.organization = "org-a";
     expect(() => validateAccountCenterSpaConfig(valid)).not.toThrow();
   });
+
+  it("allows HTTP redirectUri outside localhost", () => {
+    const config = createConfig(true);
+    config.casdoor.redirectUri = "http://192.168.3.80:13000/login/callback";
+    expect(() => validateAccountCenterSpaConfig(config)).not.toThrow();
+  });
+
+  it("rejects non-HTTP protocols for redirectUri", () => {
+    const config = createConfig(true);
+    config.casdoor.redirectUri = "javascript:alert(1)";
+    expect(() => validateAccountCenterSpaConfig(config)).toThrow(
+      "redirectUri must use HTTP or HTTPS",
+    );
+  });
 });

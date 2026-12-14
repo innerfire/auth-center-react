@@ -12,10 +12,9 @@ export interface AccountCenterAuthState {
   finishHydration(): void;
 }
 
-export type AccountCenterAuthStore = ReturnType<typeof createAccountCenterAuthStore>;
-
 export function createAccountCenterAuthStore(storageKey: string) {
-  return createStore<AccountCenterAuthState>()(
+  const storage = createEncryptedStateStorage(storageKey);
+  const store = createStore<AccountCenterAuthState>()(
     persist(
       (set) => ({
         status: "hydrating",
@@ -34,7 +33,7 @@ export function createAccountCenterAuthStore(storageKey: string) {
       }),
       {
         name: storageKey,
-        storage: createJSONStorage(() => createEncryptedStateStorage(storageKey)),
+        storage: createJSONStorage(() => storage),
         partialize: (state) => ({ tokens: state.tokens }),
         onRehydrateStorage: (initialState) => (rehydratedState) => {
           (rehydratedState ?? initialState).finishHydration();
@@ -42,4 +41,9 @@ export function createAccountCenterAuthStore(storageKey: string) {
       },
     ),
   );
+  return Object.assign(store, {
+    flushPersistence: () => storage.flush(),
+  });
 }
+
+export type AccountCenterAuthStore = ReturnType<typeof createAccountCenterAuthStore>;

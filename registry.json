@@ -1,0 +1,48 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "innerfire-auth-center",
+  "homepage": "https://github.com/innerfire/auth-center-react",
+  "items": [
+    {
+      "name": "account-center",
+      "type": "registry:block",
+      "title": "Account Center",
+      "description": "Headless-powered account center UI (desktop popover, mobile bottom drawer, profile editing, password change, 1:1 avatar cropper, and logout confirmation) compatible with UnoCSS, Tailwind CSS, and jolio/shadcn primitives.",
+      "dependencies": [
+        "@innerfire/auth-center-react",
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "button",
+        "dialog",
+        "popover",
+        "drawer",
+        "input",
+        "label",
+        "avatar"
+      ],
+      "files": [
+        {
+          "path": "registry/account-center/components/account-center.tsx",
+          "type": "registry:component"
+        },
+        {
+          "path": "registry/account-center/components/account-avatar.tsx",
+          "type": "registry:component"
+        },
+        {
+          "path": "registry/account-center/components/edit-profile-dialog.tsx",
+          "type": "registry:component"
+        },
+        {
+          "path": "registry/account-center/components/change-password-dialog.tsx",
+          "type": "registry:component"
+        },
+        {
+          "path": "registry/account-center/components/avatar-cropper-dialog.tsx",
+          "type": "registry:component"
+        }
+      ]
+    }
+  ]
+}

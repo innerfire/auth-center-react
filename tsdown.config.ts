@@ -19,9 +19,6 @@ export default defineConfig({
   external: [
     /^react(?:\/.*)?$/,
     /^react-dom(?:\/.*)?$/,
-    "styled-components",
-    "antd",
-    "@ant-design/icons",
     "@tanstack/react-query",
     "zustand",
     /^zustand\/.*$/,

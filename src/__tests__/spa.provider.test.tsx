@@ -3,11 +3,51 @@ import "fake-indexeddb/auto";
 import { webcrypto } from "node:crypto";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccountCenterProvider, useAccountCenterAuth } from "../spa/provider";
+import {
+  AccountCenterCallback,
+  AccountCenterProvider,
+  useAccountCenterAdapter,
+  useAccountCenterAuth,
+} from "../spa/provider";
+import type { AccountCenterSpaConfig } from "../spa/types";
 
 function LogoutButton() {
   const { logout } = useAccountCenterAuth();
   return <button type="button" onClick={() => void logout()}>logout</button>;
+}
+
+function LoginButton() {
+  const { login, status } = useAccountCenterAuth();
+  return (
+    <div>
+      <span data-testid="auth-status">{status}</span>
+      <button type="button" onClick={() => void login("/workspace")}>login</button>
+    </div>
+  );
+}
+
+function createSpaConfig(overrides: Partial<AccountCenterSpaConfig> = {}): AccountCenterSpaConfig {
+  return {
+    casdoor: {
+      authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
+      tokenEndpoint: "/casdoor-spa/token",
+      clientId: "public-client",
+      applicationOwner: "built-in",
+      applicationName: "genaiw-app",
+      redirectUri: "http://localhost:3000/login/callback",
+      ...overrides.casdoor,
+    },
+    gateway: {
+      baseUrl: "/gateway",
+      ...overrides.gateway,
+    },
+    routes: {
+      afterLogout: "/login",
+      ...overrides.routes,
+    },
+    ...(overrides.storageKey !== undefined ? { storageKey: overrides.storageKey } : {}),
+    ...(overrides.session !== undefined ? { session: overrides.session } : {}),
+  };
 }
 
 beforeEach(() => {
@@ -18,7 +58,7 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("AccountCenterProvider unauthorized termination", () => {
+describe("AccountCenterProvider unauthorized termination & multi-tenant switching", () => {
   it("prefers the Gateway logout URL for unauthorized termination", async () => {
     const replace = vi.fn();
     const assign = vi.fn();
@@ -32,19 +72,7 @@ describe("AccountCenterProvider unauthorized termination", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const view = render(
-      <AccountCenterProvider config={{
-        casdoor: {
-          authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
-          tokenEndpoint: "/casdoor-spa/token",
-          clientId: "public-client",
-          applicationOwner: "built-in",
-          applicationName: "genaiw-app",
-          redirectUri: "http://localhost:3000/login/callback",
-        },
-        gateway: { baseUrl: "/gateway" },
-        routes: { afterLogout: "/login" },
-        storageKey: "provider-unauthorized-test",
-      }}>
+      <AccountCenterProvider config={createSpaConfig({ storageKey: "provider-unauthorized-test" })}>
         <div>child</div>
       </AccountCenterProvider>,
     );
@@ -80,19 +108,7 @@ describe("AccountCenterProvider unauthorized termination", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(
-      <AccountCenterProvider config={{
-        casdoor: {
-          authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
-          tokenEndpoint: "/casdoor-spa/token",
-          clientId: "public-client",
-          applicationOwner: "built-in",
-          applicationName: "genaiw-app",
-          redirectUri: "http://localhost:3000/login/callback",
-        },
-        gateway: { baseUrl: "/gateway" },
-        routes: { afterLogout: "/login" },
-        storageKey: "provider-explicit-logout-test",
-      }}>
+      <AccountCenterProvider config={createSpaConfig({ storageKey: "provider-explicit-logout-test" })}>
         <LogoutButton />
       </AccountCenterProvider>,
     );
@@ -131,19 +147,7 @@ describe("AccountCenterProvider unauthorized termination", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const view = render(
-      <AccountCenterProvider config={{
-        casdoor: {
-          authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
-          tokenEndpoint: "/casdoor-spa/token",
-          clientId: "public-client",
-          applicationOwner: "built-in",
-          applicationName: "genaiw-app",
-          redirectUri: "http://localhost:3000/login/callback",
-        },
-        gateway: { baseUrl: "/gateway" },
-        routes: { afterLogout: "/login" },
-        storageKey: "provider-unauthorized-redirect-test",
-      }}>
+      <AccountCenterProvider config={createSpaConfig({ storageKey: "provider-unauthorized-redirect-test" })}>
         <div>child</div>
       </AccountCenterProvider>,
     );
@@ -185,19 +189,7 @@ describe("AccountCenterProvider unauthorized termination", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(
-      <AccountCenterProvider config={{
-        casdoor: {
-          authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
-          tokenEndpoint: "/casdoor-spa/token",
-          clientId: "public-client",
-          applicationOwner: "built-in",
-          applicationName: "genaiw-app",
-          redirectUri: "http://localhost:3000/login/callback",
-        },
-        gateway: { baseUrl: "/gateway" },
-        routes: { afterLogout: "/login" },
-        storageKey: "provider-explicit-logout-redirect-test",
-      }}>
+      <AccountCenterProvider config={createSpaConfig({ storageKey: "provider-explicit-logout-redirect-test" })}>
         <LogoutButton />
       </AccountCenterProvider>,
     );
@@ -211,5 +203,279 @@ describe("AccountCenterProvider unauthorized termination", () => {
     expect(serviceUrl.searchParams.get("reason")).toBe("logout");
     expect(serviceUrl.searchParams.get("redirect")).toBe("/chat/agent-1");
     expect(storageCountAtAssign).toBeGreaterThan(0);
+  });
+
+  it("reactively rebuilds store, oauth client, and storageKey when organization changes and resets unauthorized guard", async () => {
+    const assign = vi.fn();
+    const replace = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        origin: "http://localhost:3000",
+        pathname: "/",
+        search: "",
+        href: "http://localhost:3000/",
+        assign,
+        replace,
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      redirectUrl: "https://casdoor.example.com/cas/built-in/genaiw-app/logout",
+    })));
+
+    const configAcme = createSpaConfig({
+      casdoor: {
+        authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
+        tokenEndpoint: "/casdoor-spa/token",
+        clientId: "public-client",
+        applicationOwner: "built-in",
+        applicationName: "genaiw-app",
+        organization: "acme",
+        redirectUri: "http://localhost:3000/login/callback",
+      },
+      routes: { afterLogout: "/t/acme/login" },
+    });
+
+    const { rerender } = render(
+      <AccountCenterProvider config={configAcme}>
+        <LoginButton />
+      </AccountCenterProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "login" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    const firstUrl = new URL(assign.mock.calls[0]?.[0] as string);
+    expect(firstUrl.searchParams.get("client_id")).toBe("public-client-org-acme");
+    expect(sessionStorage.getItem("account-center:public-client:acme:pkce")).toBeTruthy();
+
+    // Trigger unauthorized once under acme
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("auth:unauthorized"));
+    });
+    await waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
+
+    // Switch tenant route from acme -> beta
+    const configBeta = createSpaConfig({
+      casdoor: {
+        authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
+        tokenEndpoint: "/casdoor-spa/token",
+        clientId: "public-client",
+        applicationOwner: "built-in",
+        applicationName: "genaiw-app",
+        organization: "beta",
+        redirectUri: "http://localhost:3000/login/callback",
+      },
+      routes: { afterLogout: "/t/beta/login" },
+    });
+
+    rerender(
+      <AccountCenterProvider config={configBeta}>
+        <LoginButton />
+      </AccountCenterProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "login" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    const secondUrl = new URL(assign.mock.calls[1]?.[0] as string);
+    expect(secondUrl.searchParams.get("client_id")).toBe("public-client-org-beta");
+    expect(sessionStorage.getItem("account-center:public-client:beta:pkce")).toBeTruthy();
+
+    // unauthorized guard must be reset after config switch and point to beta's afterLogout
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("auth:unauthorized"));
+    });
+    await waitFor(() => expect(replace).toHaveBeenCalledTimes(2));
+    const secondLogoutUrl = new URL(replace.mock.calls[1]?.[0] as string);
+    expect(secondLogoutUrl.searchParams.get("service")).toContain("/t/beta/login");
+  });
+
+  it("supports external session bridge status resolution and logout cleanup", async () => {
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { origin: "http://localhost:3000", pathname: "/profile", search: "", assign, replace: vi.fn() },
+    });
+    const resolveExternalStatus = vi.fn().mockResolvedValue("authenticated");
+    const clearExternalSession = vi.fn().mockResolvedValue(undefined);
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({
+      username: "bob",
+      displayName: "Bob",
+      firstName: "",
+      lastName: "",
+      bio: "",
+      avatar: "https://cdn.example.com/bob.png",
+      email: "bob@example.com",
+      phone: "",
+      organization: "acme",
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    function Probe() {
+      const { status } = useAccountCenterAuth();
+      const adapter = useAccountCenterAdapter();
+      return (
+        <div>
+          <span data-testid="status">{status}</span>
+          <button type="button" onClick={() => void adapter.getProfile()}>load</button>
+          <LogoutButton />
+        </div>
+      );
+    }
+
+    render(
+      <AccountCenterProvider
+        config={createSpaConfig({
+          storageKey: `external-bridge-${crypto.randomUUID()}`,
+          gateway: { baseUrl: "/gateway", credentials: "same-origin" },
+          session: { resolveExternalStatus, clearExternalSession },
+        })}
+      >
+        <Probe />
+      </AccountCenterProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+    expect(resolveExternalStatus).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: "load" }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/gateway/v1/auth/profile",
+        expect.objectContaining({ credentials: "same-origin" }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "logout" }));
+    await waitFor(() => expect(clearExternalSession).toHaveBeenCalledOnce());
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+  });
+});
+
+describe("AccountCenterCallback", () => {
+  it("uses errorRedirectPath or afterLogout with safe URL query joining when callback fails", async () => {
+    const replace = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        origin: "http://localhost:3000",
+        pathname: "/login/callback",
+        search: "?code=bad&state=missing",
+        href: "http://localhost:3000/login/callback?code=bad&state=missing",
+        replace,
+        assign: vi.fn(),
+      },
+    });
+
+    render(
+      <AccountCenterProvider
+        config={createSpaConfig({
+          routes: { afterLogout: "/t/acme/login" },
+        })}
+      >
+        <AccountCenterCallback errorRedirectPath="/custom-login?tab=sso" />
+      </AccountCenterProvider>,
+    );
+
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith("/custom-login?tab=sso&error=oauth_callback_failed"),
+    );
+  });
+
+  it("falls back to config.routes.afterLogout when errorRedirectPath is omitted", async () => {
+    const replace = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        origin: "http://localhost:3000",
+        pathname: "/login/callback",
+        search: "?code=bad&state=missing",
+        href: "http://localhost:3000/login/callback?code=bad&state=missing",
+        replace,
+        assign: vi.fn(),
+      },
+    });
+
+    render(
+      <AccountCenterProvider
+        config={createSpaConfig({
+          routes: { afterLogout: "/t/acme/login" },
+        })}
+      >
+        <AccountCenterCallback />
+      </AccountCenterProvider>,
+    );
+
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith("/t/acme/login?error=oauth_callback_failed"),
+    );
+  });
+
+  it("invokes onError and onSuccess callbacks when provided", async () => {
+    const replace = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        origin: "http://localhost:3000",
+        pathname: "/login/callback",
+        search: "?code=valid-code&state=valid-state",
+        href: "http://localhost:3000/login/callback?code=valid-code&state=valid-state",
+        replace,
+        assign: vi.fn(),
+      },
+    });
+
+    const onError = vi.fn();
+    const firstView = render(
+      <AccountCenterProvider config={createSpaConfig()}>
+        <AccountCenterCallback onError={onError} />
+      </AccountCenterProvider>,
+    );
+
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(replace).not.toHaveBeenCalled();
+    firstView.unmount();
+
+    const storageKey = "account-center:public-client:acme";
+    sessionStorage.setItem(`${storageKey}:pkce`, JSON.stringify({
+      state: "valid-state",
+      verifier: "pkce-verifier",
+      redirectTo: "/t/acme/home",
+      organization: "acme",
+      createdAt: Date.now(),
+    }));
+    const encode = (v: unknown) =>
+      Buffer.from(JSON.stringify(v)).toString("base64url");
+    const jwt = `${encode({ alg: "HS256" })}.${encode({ sub: "u1", owner: "acme" })}.sig`;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      access_token: jwt,
+      expires_in: 3600,
+    })));
+
+    const onSuccess = vi.fn();
+    render(
+      <AccountCenterProvider
+        config={createSpaConfig({
+          casdoor: {
+            authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
+            tokenEndpoint: "/casdoor-spa/token",
+            clientId: "public-client",
+            applicationOwner: "built-in",
+            applicationName: "genaiw-app",
+            organization: "acme",
+            redirectUri: "http://localhost:3000/login/callback",
+          },
+        })}
+      >
+        <AccountCenterCallback onSuccess={onSuccess} />
+      </AccountCenterProvider>,
+    );
+
+    await waitFor(() =>
+      expect(onSuccess).toHaveBeenCalledWith({
+        redirectTo: "/t/acme/home",
+        organization: "acme",
+      }),
+    );
+    expect(replace).not.toHaveBeenCalled();
   });
 });

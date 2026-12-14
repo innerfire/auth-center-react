@@ -1,9 +1,9 @@
 /**
  * @innerfire/auth-center-react — public types & adapter interface.
  *
- * The package is framework-agnostic at its core: all network & auth
- * behaviour is injected through the adapter so the consumer (apps/app)
- * keeps full control of credentials and routing.
+ * The package is headless and framework-agnostic: all network & auth
+ * behaviour is encapsulated in adapters and SPA primitives, while UI
+ * components are distributed as unstyled/token-driven source via shadcn Registry.
  *
  * BFF envelope:
  *   Success → { data: T }
@@ -21,7 +21,7 @@ export interface ApiEnvelopeError {
 
 export type ApiEnvelope<T> = ApiEnvelopeSuccess<T> | ApiEnvelopeError;
 
-// ─── Profile ────────────────────────────────────────────────────
+// ─── Profile ────────────────────────────────────────────────────────
 export interface AccountProfile {
   /** Casdoor subject / user-id (optional for Gateway profile compatibility) */
   subject?: string;
@@ -80,7 +80,7 @@ export interface LogoutResult {
   logoutUrl: string;
 }
 
-// ─── Auth scope (GENAIWDE-7) ────────────────────────────────────
+// ─── Auth scope (GENAIWDE-7) ────────────────────────────────────────
 import type { AccountCenterAuthScope } from "./auth-scope";
 
 // ─── Adapter contract ───────────────────────────────────────────────
@@ -101,10 +101,6 @@ export interface AccountCenterAdapter {
    *
    * When present and true, the profile query uses staleTime=5min.
    * When absent or false, staleTime=0 to avoid stale static cache.
-   *
-   * This is a data marker, not a function — no guessing about
-   * internal behavior. The default adapter marks this when the
-   * host provides a scope via options.
    */
   readonly hasExplicitAuthScope?: boolean;
 
@@ -121,13 +117,13 @@ export interface AccountCenterAdapter {
   logout(): Promise<LogoutResult>;
 }
 
-// ─── Visual props (public surface — NO className / style / slot) ────
+// ─── Component & controller props (public surface) ──────────────────
 export interface AccountCenterProps {
-  /** Theme / accent colour forwarded to the trigger avatar ring */
+  /** Optional accent hex color; defaults to host `--primary` CSS variable. */
   themeColor?: string;
-  /** Diameter of the trigger avatar in px (default 32) */
+  /** Diameter of the trigger avatar in px (24–96, default 32). */
   avatarSize?: number;
-  /** Injected adapter. When omitted the component uses its built-in default. */
+  /** Injected adapter. When omitted the controller uses AccountCenterProvider or default adapter. */
   adapter?: AccountCenterAdapter;
 
   /**
@@ -137,10 +133,12 @@ export interface AccountCenterProps {
    * adapter uses this scope for cache keying and auth-aware behaviour.
    * Must be created via `createAccountCenterAuthScope()` — raw strings,
    * tokens, subjects, or plain objects are NOT accepted.
-   *
-   * Documented safety rule:
-   *   When the host switches the authenticated user/subject,
-   *   it MUST rotate (destroy + recreate) this scope object.
    */
   authScope?: AccountCenterAuthScope;
+
+  /** Optional notification callback wired to host toast/message system. */
+  onNotify?: (notice: { type: "success" | "error"; message: string }) => void;
+
+  /** Optional CSS class applied to the root wrapper. */
+  className?: string;
 }

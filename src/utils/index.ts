@@ -19,6 +19,20 @@ export function validateNickname(raw: string): string | null {
   return null;
 }
 
+export interface ProfileFormValues {
+  nickname: string;
+  email: string;
+}
+
+/** Validate profile edit form fields (`nickname` and `email`). */
+export function validateProfileForm(form: ProfileFormValues): string | null {
+  if ([...form.nickname.trim()].length > 100) return "显示名称不能超过 100 个字符";
+  const email = form.email.trim();
+  if ([...email].length > 254) return "邮箱不能超过 254 个字符";
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return "请输入完整的邮箱地址";
+  return null;
+}
+
 /** Validate password change form fields */
 export function validatePasswordChange(
   oldPw: string,
@@ -78,3 +92,5 @@ export function cropSquare(
     }, "image/jpeg", 0.92);
   });
 }
+
+export { decodeJwtPayload } from "../spa/jwt";

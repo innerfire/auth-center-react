@@ -1,460 +1,440 @@
 /**
- * Tests for AccountCenter component.
- *
- * Strategy:
- * - Mock useProfile/useLogout hooks to control loading/error/data states.
- * - Mock useIsMobile to toggle desktop vs mobile paths.
- * - Use @testing-library/react for rendering + screen queries.
- * - Test both desktop (Popover) and mobile (Drawer) paths.
- * - Capture the adapter argument passed to useProfile to verify injection.
+ * Integration & unit tests for built-in <AccountCenter /> UI and Headless hooks.
  */
 import React from "react";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-// @testing-library/jest-dom matchers (imported for side-effect)
-// Note: vitest globals:true makes `expect` available globally
-import "@testing-library/jest-dom/vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountCenter } from "../components/account-center";
+import { AccountCenterError } from "../error";
+import {
+  useAccountCenterMenuState,
+  useAvatarCropper,
+  useChangePasswordForm,
+  useEditProfileForm,
+} from "../hooks";
+import * as useIsMobileModule from "../hooks/use-is-mobile";
 import type { AccountCenterAdapter, AccountProfile } from "../types";
 
-// ─── Mock setup ─────────────────────────────────────────────────────
+const BASE_PROFILE: AccountProfile = {
+  subject: "u-001",
+  username: "zhangsan",
+  nickname: "张三",
+  email: "zhangsan@example.com",
+  avatarUrl: "https://cdn.example.com/avatar.jpg",
+  capabilities: { avatarUpload: true, passwordChange: true },
+  degradedReasons: [],
+};
 
-const hookState = vi.hoisted(() => ({
-  profile: undefined as AccountProfile | undefined,
-  loading: true,
-  error: null as Error | null,
-  logoutMutate: vi.fn(),
-  /** The adapter argument most recently passed to useProfile. */
-  capturedAdapter: undefined as unknown,
-}));
+function createAdapter(overrides: Partial<AccountCenterAdapter> = {}): AccountCenterAdapter {
+  return {
+    getProfile: vi.fn().mockResolvedValue(BASE_PROFILE),
+    patchProfile: vi.fn().mockImplementation(async (patch) => ({
+      ...BASE_PROFILE,
+      ...patch,
+    })),
+    uploadAvatar: vi.fn().mockResolvedValue({ avatarUrl: "https://cdn.example.com/new.jpg" }),
+    changePassword: vi.fn().mockResolvedValue({ ok: true, reauthRequired: true }),
+    logout: vi.fn().mockResolvedValue({ logoutUrl: "/login" }),
+    ...overrides,
+  };
+}
 
-vi.mock("../hooks/use-account", () => ({
-  useProfile: (adapter: unknown) => {
-    hookState.capturedAdapter = adapter;
-    return {
-      data: hookState.profile,
-      isLoading: hookState.loading,
-      isError: Boolean(hookState.error),
-      error: hookState.error,
-    };
-  },
-  useLogout: () => ({ mutateAsync: hookState.logoutMutate, isPending: false }),
-  usePatchProfile: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useUploadAvatar: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useChangePassword: () => ({ mutateAsync: vi.fn(), isPending: false }),
-}));
+function createWrapper() {
+  const qc = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return function Wrapper({ children }: { children: React.ReactNode }) {
+    return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+  };
+}
 
-// Mock useIsMobile
-let _isMobile = false;
-vi.mock("../hooks/use-is-mobile", () => ({
-  useIsMobile: () => _isMobile,
-}));
-
-// Suppress antd console noise
 beforeEach(() => {
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  _isMobile = false;
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  vi.spyOn(useIsMobileModule, "useIsMobile").mockReturnValue(false);
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// ─── Helpers ────────────────────────────────────────────────────────
-
-const profile: AccountProfile = {
-  subject: "u-001",
-  username: "zhangsan",
-  nickname: "张三",
-  avatarUrl: "https://cdn.example.com/avatar.jpg",
-  capabilities: { avatarUpload: true, passwordChange: true },
-  degradedReasons: [],
-};
-
-function setProfile(p: AccountProfile) {
-  hookState.profile = p;
-  hookState.loading = false;
-  hookState.error = null;
-}
-
-function setNoProfile() {
-  hookState.profile = undefined;
-  hookState.loading = true;
-  hookState.error = null;
-  hookState.logoutMutate = vi.fn();
-}
-
-function setError(err: Error) {
-  hookState.profile = undefined;
-  hookState.loading = false;
-  hookState.error = err;
-}
-
-function setLogoutMutate(fn: ReturnType<typeof vi.fn>) {
-  hookState.logoutMutate = fn;
-}
-
-function resetCapturedAdapter() {
-  hookState.capturedAdapter = undefined;
-}
-
-// ─── Tests ──────────────────────────────────────────────────────────
-
-describe("AccountCenter", () => {
-  beforeEach(() => {
-    setNoProfile();
-    setLogoutMutate(vi.fn());
-    resetCapturedAdapter();
-  });
-
-  // ── Desktop: loading state ────────────────────────────────────────
-
-  describe("loading state", () => {
-    it("renders the trigger button with aria-label", () => {
-      setNoProfile();
-      render(<AccountCenter />);
-      const btn = screen.getByRole("button", { name: "账户菜单" });
-      expect(btn).toBeInTheDocument();
-      expect(btn).toHaveAttribute("aria-expanded", "false");
+describe("Built-in <AccountCenter /> component", () => {
+  it("renders trigger button, avatar image, and placeholder fallback", async () => {
+    const adapter = createAdapter({
+      getProfile: vi.fn().mockResolvedValue({ ...BASE_PROFILE, avatarUrl: null }),
     });
+    const Wrapper = createWrapper();
+    render(
+      <Wrapper>
+        <AccountCenter adapter={adapter} />
+      </Wrapper>,
+    );
 
-    it("shows a stable fallback when profile loading fails", async () => {
-      setError(new Error("network"));
-      render(<AccountCenter />);
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-      expect(await screen.findByText("未获取到用户信息")).toBeInTheDocument();
-    });
-  });
+    const trigger = screen.getByRole("button", { name: "账户菜单" });
+    expect(trigger).toBeInTheDocument();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    const fallback = screen.getByRole("img", { name: "用户头像" });
+    expect(fallback.tagName).toBe("SPAN");
 
-  // ── Desktop: avatar placeholder when no avatarUrl ─────────────────
-
-  describe("avatar placeholder", () => {
-    it("shows placeholder when avatarUrl is null", () => {
-      setProfile({
-        ...profile,
-        avatarUrl: null,
-      });
-      render(<AccountCenter />);
-      const avatar = screen.getByRole("img", { name: "用户头像" });
-      expect(avatar).toBeInTheDocument();
-      expect(avatar.tagName).toBe("SPAN");
-    });
-
-    it("shows real avatar when avatarUrl is set", () => {
-      setProfile(profile);
-      render(<AccountCenter />);
+    const adapterWithAvatar = createAdapter();
+    render(
+      <Wrapper>
+        <AccountCenter adapter={adapterWithAvatar} />
+      </Wrapper>,
+    );
+    await waitFor(() => {
       const img = screen.getByAltText("用户头像");
       expect(img).toHaveAttribute("src", "https://cdn.example.com/avatar.jpg");
     });
   });
 
-  // ── Desktop: Popover opens on click ───────────────────────────────
+  it("shows error fallback and retries profile load on clicking retry", async () => {
+    const getProfile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce(BASE_PROFILE);
+    const adapter = createAdapter({ getProfile });
+    const Wrapper = createWrapper();
+    render(
+      <Wrapper>
+        <AccountCenter adapter={adapter} />
+      </Wrapper>,
+    );
 
-  describe("menu items (desktop)", () => {
-    it("shows display name and username in the menu", async () => {
-      setProfile(profile);
-      render(<AccountCenter />);
+    fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+    expect(await screen.findByText("未获取到用户信息")).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-
-      await waitFor(() => {
-        expect(screen.getByText("张三")).toBeInTheDocument();
-        expect(screen.getByText("用户名: zhangsan")).toBeInTheDocument();
-      });
-    });
-
-    it("shows loading placeholder when nickname is null", async () => {
-      setProfile({ ...profile, nickname: null });
-      render(<AccountCenter />);
-
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-
-      await waitFor(() => {
-        expect(screen.getByText("加载中…")).toBeInTheDocument();
-      });
-    });
-
-    it("shows all menu items when capabilities are true", async () => {
-      setProfile({
-        ...profile,
-        capabilities: { avatarUpload: true, passwordChange: true },
-      });
-      render(<AccountCenter />);
-
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-
-      await waitFor(() => {
-        expect(screen.getByRole("menuitem", { name: "编辑资料" })).toBeInTheDocument();
-        expect(screen.getByRole("menuitem", { name: "修改密码" })).toBeInTheDocument();
-        expect(screen.getByRole("menuitem", { name: "退出系统" })).toBeInTheDocument();
-      });
-    });
-
-    it("moves focus into the menu and supports arrow-key navigation", async () => {
-      setProfile(profile);
-      render(<AccountCenter />);
-
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-
-      const editItem = await screen.findByRole("menuitem", { name: "编辑资料" });
-      const passwordItem = screen.getByRole("menuitem", { name: "修改密码" });
-
-      await waitFor(() => expect(editItem).toHaveFocus());
-      fireEvent.keyDown(editItem, { key: "ArrowDown" });
-      expect(passwordItem).toHaveFocus();
-    });
+    const retryBtn = screen.getByRole("button", { name: "重试加载资料" });
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(screen.getByText("张三")).toBeInTheDocument());
+    expect(getProfile).toHaveBeenCalledTimes(2);
   });
 
-  // ── Desktop: edit profile available even when avatarUpload is false ─
+  it("opens desktop popover menu, supports arrow navigation and Escape close", async () => {
+    const adapter = createAdapter();
+    const Wrapper = createWrapper();
+    render(
+      <Wrapper>
+        <AccountCenter adapter={adapter} />
+      </Wrapper>,
+    );
 
-  describe("edit profile with avatarUpload=false", () => {
-    it("shows edit profile menu item even when avatarUpload is false", async () => {
-      setProfile({
-        ...profile,
-        capabilities: { avatarUpload: false, passwordChange: true },
-      });
-      render(<AccountCenter />);
+    await screen.findByAltText("用户头像");
+    const trigger = screen.getByRole("button", { name: "账户菜单" });
+    fireEvent.click(trigger);
 
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+    expect(await screen.findByText("张三")).toBeInTheDocument();
+    expect(screen.getByText("用户名: zhangsan")).toBeInTheDocument();
 
-      await waitFor(() => {
-        // "编辑资料" should still be visible
-        expect(screen.getByRole("menuitem", { name: "编辑资料" })).toBeInTheDocument();
-        // "修改密码" should also be visible
-        expect(screen.getByRole("menuitem", { name: "修改密码" })).toBeInTheDocument();
-      });
-    });
+    const editItem = screen.getByRole("menuitem", { name: "编辑资料" });
+    const passwordItem = screen.getByRole("menuitem", { name: "修改密码" });
+    await waitFor(() => expect(editItem).toHaveFocus());
+
+    fireEvent.keyDown(editItem, { key: "ArrowDown" });
+    expect(passwordItem).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
   });
 
-  // ── Desktop: passwordChange=false hides password menu item ─────────
-
-  describe("password capability false", () => {
-    it("shows password change disabled when passwordChange is false", async () => {
-      setProfile({
-        ...profile,
-        capabilities: { avatarUpload: true, passwordChange: false },
-      });
-      render(<AccountCenter />);
-
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-
-      await waitFor(() => {
-        expect(screen.getByRole("menuitem", { name: "编辑资料" })).toBeInTheDocument();
-      });
-
-      expect(screen.getByRole("menuitem", { name: "修改密码" })).toBeDisabled();
-      expect(screen.getByRole("menuitem", { name: "退出系统" })).toBeInTheDocument();
-    });
-
-    it("keeps profile editing and exposes the disabled password action", async () => {
-      setProfile({
-        ...profile,
+  it("gates password change and avatar upload based on server capabilities", async () => {
+    const adapter = createAdapter({
+      getProfile: vi.fn().mockResolvedValue({
+        ...BASE_PROFILE,
         capabilities: { avatarUpload: false, passwordChange: false },
-      });
-      render(<AccountCenter />);
+      }),
+    });
+    const Wrapper = createWrapper();
+    render(
+      <Wrapper>
+        <AccountCenter adapter={adapter} />
+      </Wrapper>,
+    );
 
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+    fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+    const editItem = await screen.findByRole("menuitem", { name: "编辑资料" });
+    await waitFor(() => expect(editItem).not.toBeDisabled());
+    expect(screen.getByRole("menuitem", { name: "修改密码" })).toBeDisabled();
 
-      await waitFor(() => {
-        expect(screen.getByRole("menuitem", { name: "退出系统" })).toBeInTheDocument();
-      });
-      expect(screen.getByRole("menuitem", { name: "编辑资料" })).toBeInTheDocument();
-      expect(screen.getByRole("menuitem", { name: "修改密码" })).toBeDisabled();
+    fireEvent.click(editItem);
+    const changeAvatarBtn = await screen.findByRole("button", { name: "更换头像" });
+    expect(changeAvatarBtn).toBeDisabled();
+  });
+
+  it("disables save when form is unchanged and submits changed profile fields on Enter", async () => {
+    const adapter = createAdapter();
+    const onNotify = vi.fn();
+    const Wrapper = createWrapper();
+    render(
+      <Wrapper>
+        <AccountCenter adapter={adapter} onNotify={onNotify} />
+      </Wrapper>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+    const editItem = await screen.findByRole("menuitem", { name: "编辑资料" });
+    await waitFor(() => expect(editItem).not.toBeDisabled());
+    fireEvent.click(editItem);
+
+    const saveBtn = await screen.findByRole("button", { name: "保存" });
+    expect(saveBtn).toBeDisabled();
+
+    const nicknameInput = screen.getByLabelText("显示名称");
+    fireEvent.change(nicknameInput, { target: { value: "李四" } });
+    expect(saveBtn).not.toBeDisabled();
+
+    fireEvent.submit(nicknameInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(adapter.patchProfile).toHaveBeenCalledWith({ nickname: "李四" });
+      expect(onNotify).toHaveBeenCalledWith({ type: "success", message: "资料已更新" });
     });
   });
 
-  // ── Desktop: logout confirmation ──────────────────────────────────
-
-  describe("logout", () => {
-    it("triggers logout mutateAsync on confirm and navigates", async () => {
-      Object.defineProperty(window, "location", {
-        value: { href: "" },
-        writable: true,
-      });
-
-      const mockMutate = vi.fn().mockResolvedValue({ logoutUrl: "/login" });
-      setLogoutMutate(mockMutate);
-      setProfile(profile);
-
-      render(<AccountCenter />);
+  it("updates live password rule indicators calmly and submits Change Password dialog", async () => {
+    const current = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { href: "" } });
+    try {
+      const adapter = createAdapter();
+      const onNotify = vi.fn();
+      const Wrapper = createWrapper();
+      render(
+        <Wrapper>
+          <AccountCenter adapter={adapter} onNotify={onNotify} />
+        </Wrapper>,
+      );
 
       fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+      const pwItem = await screen.findByRole("menuitem", { name: "修改密码" });
+      await waitFor(() => expect(pwItem).not.toBeDisabled());
+      fireEvent.click(pwItem);
+
+      fireEvent.change(await screen.findByLabelText("原密码"), { target: { value: "OldPass1" } });
+      expect(screen.getByText("8 位以上").parentElement).toHaveAttribute("data-satisfied", "false");
+
+      fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "NewPass2" } });
+      expect(screen.getByText("8 位以上").parentElement).toHaveAttribute("data-satisfied", "true");
+      expect(screen.getByText("含字母和数字").parentElement).toHaveAttribute("data-satisfied", "true");
+      expect(screen.getByText("与原密码不同").parentElement).toHaveAttribute("data-satisfied", "true");
+
+      fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "Mismatch3" } });
+      fireEvent.click(screen.getByRole("button", { name: "确认修改" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("两次输入的新密码不一致");
+      expect(adapter.changePassword).not.toHaveBeenCalled();
+
+      fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "NewPass2" } });
+      fireEvent.click(screen.getByRole("button", { name: "确认修改" }));
 
       await waitFor(() => {
-        expect(screen.getByRole("menuitem", { name: "退出系统" })).toBeInTheDocument();
-      });
-
-      // Click the logout button
-      fireEvent.click(screen.getByRole("menuitem", { name: "退出系统" }));
-
-      // AntD Modal.confirm renders a confirm button
-      // We need to wait for the modal and click OK
-      await waitFor(() => {
-        const okBtn = document.querySelector(".ant-modal-confirm-btns .ant-btn-primary");
-        expect(okBtn).toBeInTheDocument();
-      });
-
-      // Click the OK button
-      const okBtn = document.querySelector(".ant-modal-confirm-btns .ant-btn-primary") as HTMLElement;
-      fireEvent.click(okBtn);
-
-      await waitFor(() => {
-        expect(mockMutate).toHaveBeenCalledOnce();
+        expect(adapter.changePassword).toHaveBeenCalledWith({
+          oldPassword: "OldPass1",
+          newPassword: "NewPass2",
+        });
+        expect(adapter.logout).toHaveBeenCalledOnce();
         expect(window.location.href).toBe("/login");
       });
-    });
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: current });
+    }
   });
 
-  // ── Adapter injection (mock hooks — proves adapter prop is forwarded) ──
+  it("opens logout confirmation dialog and navigates on confirm", async () => {
+    const current = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { href: "" } });
+    try {
+      const adapter = createAdapter();
+      const Wrapper = createWrapper();
+      render(
+        <Wrapper>
+          <AccountCenter adapter={adapter} />
+        </Wrapper>,
+      );
 
-  describe("adapter injection (mock hooks — adapter forwarded to useProfile)", () => {
-    it("passes injected adapter to useProfile instead of the default", () => {
-      const injectedAdapter: AccountCenterAdapter = {
-        getProfile: vi.fn(),
-        patchProfile: vi.fn(),
-        uploadAvatar: vi.fn(),
-        changePassword: vi.fn(),
-        logout: vi.fn(),
-      };
-      setProfile(profile);
-      render(<AccountCenter adapter={injectedAdapter} />);
-
-      // useProfile must have received the injected adapter, not the default
-      expect(hookState.capturedAdapter).toBe(injectedAdapter);
-    });
-
-    it("renders profile data from the injected adapter without calling globalThis.fetch", async () => {
-      const fetchSpy = vi.spyOn(globalThis, "fetch");
-      const getProfileMock = vi.fn().mockResolvedValue(profile);
-      const injectedAdapter: AccountCenterAdapter = {
-        getProfile: getProfileMock,
-        patchProfile: vi.fn(),
-        uploadAvatar: vi.fn(),
-        changePassword: vi.fn(),
-        logout: vi.fn(),
-      };
-      setProfile(profile);
-      render(<AccountCenter adapter={injectedAdapter} />);
-
-      // The injected adapter is wired through to useProfile
-      expect(hookState.capturedAdapter).toBe(injectedAdapter);
-
-      // Default adapter's fetch must never be invoked
-      expect(fetchSpy).not.toHaveBeenCalled();
-
-      // Profile data flows through to the rendered UI
       fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "退出系统" }));
+
+      expect(await screen.findByRole("dialog", { name: "确认退出" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "退出系统" }));
+
       await waitFor(() => {
-        expect(screen.getByText("张三")).toBeInTheDocument();
+        expect(adapter.logout).toHaveBeenCalledOnce();
+        expect(window.location.href).toBe("/login");
       });
-
-      fetchSpy.mockRestore();
-    });
-
-    it("falls back to default adapter when no adapter prop is given", () => {
-      setProfile(profile);
-      render(<AccountCenter />);
-
-      // capturedAdapter should be the default adapter created internally
-      expect(hookState.capturedAdapter).toBeDefined();
-      expect(hookState.capturedAdapter).not.toBeNull();
-      // Type it to check it has the adapter shape
-      const a = hookState.capturedAdapter as AccountCenterAdapter;
-      expect(typeof a.getProfile).toBe("function");
-      expect(typeof a.patchProfile).toBe("function");
-    });
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: current });
+    }
   });
 
-  // ── Desktop: Esc closes popover ───────────────────────────────────
+  it("renders mobile drawer menu when useIsMobile returns true", async () => {
+    vi.spyOn(useIsMobileModule, "useIsMobile").mockReturnValue(true);
+    const adapter = createAdapter();
+    const Wrapper = createWrapper();
+    render(
+      <Wrapper>
+        <AccountCenter adapter={adapter} />
+      </Wrapper>,
+    );
 
-  describe("Esc closes popover", () => {
-    it("closes popover on Esc key", async () => {
-      setProfile(profile);
-      render(<AccountCenter />);
-
-      // Open
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-      await waitFor(() => {
-        expect(screen.getByText("张三")).toBeInTheDocument();
-      });
-
-      // Press Esc
-      fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
-
-      // AntD Popover handles Esc internally; the menu content may still
-      // be in the DOM briefly. We verify the button's aria-expanded changes.
-      await waitFor(() => {
-        const btn = screen.getByRole("button", { name: "账户菜单" });
-        expect(btn).toHaveAttribute("aria-expanded", "false");
-      });
-    });
+    fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+    expect(await screen.findByRole("dialog", { name: "账户菜单" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "退出系统" })).toBeInTheDocument();
   });
 
-  // ── Adapter injection (mobile, mock hooks — proves adapter prop is forwarded) ──
+  it("uses injected adapter without invoking globalThis.fetch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const adapter = createAdapter();
+    const Wrapper = createWrapper();
+    render(
+      <Wrapper>
+        <AccountCenter adapter={adapter} />
+      </Wrapper>,
+    );
 
-  describe("adapter injection (mobile, mock hooks)", () => {
-    beforeEach(() => {
-      _isMobile = true;
-    });
+    await waitFor(() => expect(adapter.getProfile).toHaveBeenCalledOnce());
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
 
-    afterEach(() => {
-      _isMobile = false;
+describe("Headless AccountCenter hooks", () => {
+  it("useAccountCenterMenuState manages profile state, capabilities, modal transitions, and logout", async () => {
+    const current = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { href: "" },
     });
+    try {
+      const adapter = createAdapter();
+      const wrapper = createWrapper();
+      const { result } = renderHook(
+        () => useAccountCenterMenuState({ adapter }),
+        { wrapper },
+      );
 
-    it("passes injected adapter on mobile too", () => {
-      const injectedAdapter: AccountCenterAdapter = {
-        getProfile: vi.fn(),
-        patchProfile: vi.fn(),
-        uploadAvatar: vi.fn(),
-        changePassword: vi.fn(),
-        logout: vi.fn(),
-      };
-      setProfile(profile);
-      render(<AccountCenter adapter={injectedAdapter} />);
-      expect(hookState.capturedAdapter).toBe(injectedAdapter);
-    });
+      expect(result.current.summaryLabel).toBe("加载中…");
+      expect(result.current.profileActionDisabled).toBe(true);
+
+      await waitFor(() => expect(result.current.profile?.username).toBe("zhangsan"));
+      expect(result.current.summaryLabel).toBe("张三");
+      expect(result.current.profileActionDisabled).toBe(false);
+      expect(result.current.canUploadAvatar).toBe(true);
+      expect(result.current.canChangePassword).toBe(true);
+
+      act(() => result.current.setMenuOpen(true));
+      expect(result.current.menuOpen).toBe(true);
+
+      act(() => result.current.openEdit());
+      expect(result.current.menuOpen).toBe(false);
+      expect(result.current.editOpen).toBe(true);
+
+      act(() => result.current.closeEdit());
+      expect(result.current.editOpen).toBe(false);
+
+      act(() => result.current.openPassword());
+      expect(result.current.passwordOpen).toBe(true);
+
+      act(() => result.current.openLogoutConfirm());
+      expect(result.current.logoutConfirmOpen).toBe(true);
+
+      await act(async () => {
+        await result.current.confirmLogout();
+      });
+      expect(adapter.logout).toHaveBeenCalledOnce();
+      expect(window.location.href).toBe("/login");
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: current });
+    }
   });
 
-  // ── Mobile: Drawer path ──────────────────────────────────────────
+  it("useEditProfileForm validates fields and submits only changed fields", async () => {
+    const adapter = createAdapter();
+    const wrapper = createWrapper();
+    const onSuccess = vi.fn();
 
-  describe("mobile (Drawer path)", () => {
-    beforeEach(() => {
-      _isMobile = true;
+    const { result } = renderHook(
+      () => useEditProfileForm({ adapter, open: true, onSuccess }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.form.nickname).toBe("张三"));
+
+    act(() => result.current.updateField("email", "not-an-email"));
+    await act(async () => {
+      expect(await result.current.submit()).toBe(false);
+    });
+    expect(result.current.formError).toBe("请输入完整的邮箱地址");
+    expect(adapter.patchProfile).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.updateField("email", "zhangsan@example.com");
+      result.current.updateField("nickname", "李四");
     });
 
-    afterEach(() => {
-      _isMobile = false;
+    await act(async () => {
+      expect(await result.current.submit()).toBe(true);
+    });
+    expect(adapter.patchProfile).toHaveBeenCalledWith({ nickname: "李四" });
+    expect(onSuccess).toHaveBeenCalledWith("资料已更新");
+  });
+
+  it("useChangePasswordForm validates password rules and handles uncertain 502/504 errors", async () => {
+    const adapter = createAdapter({
+      changePassword: vi.fn().mockRejectedValue(
+        new AccountCenterError({
+          code: "UPSTREAM_ERROR",
+          message: "请求结果不确定，请勿自动重试",
+          retryable: false,
+          status: 504,
+        }),
+      ),
+    });
+    const wrapper = createWrapper();
+    const onError = vi.fn();
+
+    const { result } = renderHook(
+      () => useChangePasswordForm({ adapter, open: true, onError }),
+      { wrapper },
+    );
+
+    act(() => {
+      result.current.setOldPassword("OldPass123");
+      result.current.setNewPassword("short");
+      result.current.setConfirmPassword("short");
     });
 
-    it("renders the trigger button on mobile", () => {
-      setProfile(profile);
-      render(<AccountCenter />);
-      expect(screen.getByRole("button", { name: "账户菜单" })).toBeInTheDocument();
+    await act(async () => {
+      expect(await result.current.submit()).toBe(false);
+    });
+    expect(result.current.error).toBe("新密码至少 8 位");
+    expect(adapter.changePassword).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.setNewPassword("NewPass123");
+      result.current.setConfirmPassword("NewPass123");
     });
 
-    it("shows Drawer on mobile when trigger is clicked", async () => {
-      setProfile(profile);
-      render(<AccountCenter />);
-
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-
-      // AntD Drawer renders into a drawer container
-      await waitFor(() => {
-        const drawer = document.querySelector(".ant-drawer");
-        expect(drawer).toBeInTheDocument();
-      });
+    await act(async () => {
+      expect(await result.current.submit()).toBe(false);
     });
+    expect(result.current.error).toContain("密码修改结果暂时无法确认");
+    expect(onError).toHaveBeenCalledOnce();
+  });
 
-    it("mobile shows logout menu item in Drawer", async () => {
-      setProfile(profile);
-      render(<AccountCenter />);
+  it("useAvatarCropper validates file types and updates pan/zoom state", async () => {
+    const onError = vi.fn();
+    const { result } = renderHook(() => useAvatarCropper({ open: true, onError }));
 
-      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
-
-      await waitFor(() => {
-        expect(screen.getByRole("menuitem", { name: "退出系统" })).toBeInTheDocument();
-      });
+    const badFile = new File(["hello"], "bad.gif", { type: "image/gif" });
+    await act(async () => {
+      expect(await result.current.selectFile(badFile)).toBe(false);
     });
+    expect(result.current.error).toBe("仅支持 JPG / PNG 格式");
+    expect(onError).toHaveBeenCalledWith("仅支持 JPG / PNG 格式");
+
+    act(() => result.current.setScale(1.8));
+    expect(result.current.scale).toBe(1.8);
   });
 });

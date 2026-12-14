@@ -1,11 +1,21 @@
+import { AccountCenterError } from "../error";
 import type { AccountCenterAuthStore } from "./auth-store";
+import { isRefreshTokenDisabled } from "./config";
+import { extractTokenClaims } from "./jwt";
 import { sanitizeSameOriginRedirect } from "./redirect";
-import type { AccountCenterCasdoorConfig, AccountCenterTokenSet } from "./types";
+import type {
+  AccountCenterCallbackResult,
+  AccountCenterCasdoorConfig,
+  AccountCenterExternalSessionMode,
+  AccountCenterSessionBridge,
+  AccountCenterTokenSet,
+} from "./types";
 
 interface PendingAuthorization {
   state: string;
   verifier: string;
   redirectTo: string;
+  organization?: string;
   createdAt: number;
 }
 
@@ -16,6 +26,15 @@ interface OAuthTokenResponse {
   token_type?: unknown;
   expires_in?: unknown;
   scope?: unknown;
+}
+
+export interface AccountCenterOAuthClientOptions {
+  getValidateTokenClaims?: () => AccountCenterCasdoorConfig["validateTokenClaims"];
+  getSessionBridge?: () => AccountCenterSessionBridge | undefined;
+}
+
+export interface HandleCallbackResult extends AccountCenterCallbackResult {
+  handled: boolean;
 }
 
 const PENDING_TTL = 10 * 60_000;
@@ -126,24 +145,44 @@ async function sha256Base64Url(value: string): Promise<string> {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/u, "");
 }
 
-function parseTokenResponse(body: OAuthTokenResponse, previousRefreshToken?: string): AccountCenterTokenSet {
+function normalizeTokenSet(
+  tokens: AccountCenterTokenSet,
+  disableRefreshToken: boolean,
+): AccountCenterTokenSet {
+  if (!disableRefreshToken) return tokens;
+  const sanitized = { ...tokens };
+  delete sanitized.refreshToken;
+  return sanitized;
+}
+
+function parseTokenResponse(
+  body: OAuthTokenResponse,
+  options: { disableRefreshToken: boolean; previousRefreshToken?: string },
+): AccountCenterTokenSet {
   if (typeof body.access_token !== "string" || !body.access_token.trim()) {
     throw new Error("Casdoor returned an invalid access token response");
   }
   const expiresIn = typeof body.expires_in === "number" && Number.isFinite(body.expires_in)
     ? Math.max(0, body.expires_in)
     : 3600;
-  return {
+  const tokenSet: AccountCenterTokenSet = {
     accessToken: body.access_token,
-    refreshToken: typeof body.refresh_token === "string" ? body.refresh_token : previousRefreshToken,
     idToken: typeof body.id_token === "string" ? body.id_token : undefined,
     tokenType: typeof body.token_type === "string" ? body.token_type : "Bearer",
     expiresAt: Date.now() + expiresIn * 1000,
     scope: typeof body.scope === "string" ? body.scope : undefined,
   };
+  if (!options.disableRefreshToken) {
+    tokenSet.refreshToken =
+      typeof body.refresh_token === "string" ? body.refresh_token : options.previousRefreshToken;
+  }
+  return tokenSet;
 }
 
-async function readTokenResponse(response: Response, previousRefreshToken?: string): Promise<AccountCenterTokenSet> {
+async function readTokenResponse(
+  response: Response,
+  options: { disableRefreshToken: boolean; previousRefreshToken?: string },
+): Promise<AccountCenterTokenSet> {
   if (!response.ok) throw new Error("Casdoor token exchange failed");
   let body: unknown;
   try {
@@ -154,12 +193,18 @@ async function readTokenResponse(response: Response, previousRefreshToken?: stri
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new Error("Casdoor returned an invalid token response");
   }
-  return parseTokenResponse(body as OAuthTokenResponse, previousRefreshToken);
+  return parseTokenResponse(body as OAuthTokenResponse, options);
+}
+
+function isExternalSessionResult(
+  value: AccountCenterTokenSet | AccountCenterExternalSessionMode,
+): value is AccountCenterExternalSessionMode {
+  return "mode" in value && value.mode === "external";
 }
 
 export class AccountCenterOAuthClient {
   private readonly pendingKey: string;
-  private callbackPromise: Promise<boolean> | null = null;
+  private callbackPromise: Promise<HandleCallbackResult> | null = null;
   private loginPromise: Promise<never> | null = null;
   private refreshPromise: Promise<string> | null = null;
   private lastCallbackRedirectTo: string | undefined;
@@ -169,8 +214,13 @@ export class AccountCenterOAuthClient {
     private readonly resourceUri: string | undefined,
     private readonly store: AccountCenterAuthStore,
     storageKey: string,
+    private readonly options?: AccountCenterOAuthClientOptions,
   ) {
     this.pendingKey = `${storageKey}:pkce`;
+  }
+
+  private isRefreshDisabled(): boolean {
+    return isRefreshTokenDisabled(this.config);
   }
 
   getCallbackErrorUrl(afterLogoutPath = "/login"): string {
@@ -199,16 +249,17 @@ export class AccountCenterOAuthClient {
     const verifier = randomBase64Url(64);
     const state = randomBase64Url(32);
     const challenge = await sha256Base64Url(verifier);
+    const organization = this.config.organization?.trim() || undefined;
     const pending: PendingAuthorization = {
       state,
       verifier,
       redirectTo: sanitizeSameOriginRedirect(redirectTo) ?? "/",
+      ...(organization ? { organization } : {}),
       createdAt: Date.now(),
     };
     window.sessionStorage.setItem(this.pendingKey, JSON.stringify(pending));
 
     const authorizeUrl = new URL(this.config.authorizationEndpoint);
-    const organization = this.config.organization?.trim();
     const clientId = organization ? `${this.config.clientId}-org-${organization}` : this.config.clientId;
     authorizeUrl.searchParams.set("client_id", clientId);
     const resourceUri = this.resourceUri?.trim();
@@ -224,20 +275,39 @@ export class AccountCenterOAuthClient {
   }
 
   handleCallback(): Promise<boolean> {
-    if (!this.callbackPromise) this.callbackPromise = this.processCallback();
-    return this.callbackPromise;
+    return this.handleCallbackWithResult({ autoRedirect: true }).then((result) => result.handled);
   }
 
-  private async processCallback(): Promise<boolean> {
-    if (typeof window === "undefined") return false;
+  async handleCallbackWithResult(
+    options?: { autoRedirect?: boolean },
+  ): Promise<HandleCallbackResult> {
+    const autoRedirect = options?.autoRedirect ?? true;
+    if (!this.callbackPromise) {
+      this.callbackPromise = this.processCallback();
+    }
+    const result = await this.callbackPromise;
+    if (result.handled && autoRedirect && typeof window !== "undefined") {
+      window.location.replace(result.redirectTo);
+    }
+    return result;
+  }
+
+  private async processCallback(): Promise<HandleCallbackResult> {
+    if (typeof window === "undefined") {
+      return { handled: false, redirectTo: "/" };
+    }
     this.lastCallbackRedirectTo = undefined;
     const callback = new URL(this.config.redirectUri);
-    if (window.location.origin !== callback.origin || window.location.pathname !== callback.pathname) return false;
+    if (window.location.origin !== callback.origin || window.location.pathname !== callback.pathname) {
+      return { handled: false, redirectTo: "/" };
+    }
 
     const current = new URL(window.location.href);
     const code = current.searchParams.get("code");
     const returnedState = current.searchParams.get("state");
-    if (!code || !returnedState) return false;
+    if (!code || !returnedState) {
+      return { handled: false, redirectTo: "/" };
+    }
 
     const rawPending = window.sessionStorage.getItem(this.pendingKey);
     window.sessionStorage.removeItem(this.pendingKey);
@@ -258,31 +328,80 @@ export class AccountCenterOAuthClient {
       throw new Error("Invalid or expired OAuth login state");
     }
 
+    const pendingOrganization =
+      typeof pending.organization === "string" && pending.organization.trim()
+        ? pending.organization.trim()
+        : undefined;
+    const expectedOrganization =
+      this.config.expectedOrganization?.trim()
+      || pendingOrganization
+      || this.config.organization?.trim()
+      || undefined;
+
     this.store.getState().setStatus("authenticating");
     try {
-      const form = new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: this.config.clientId,
-        code,
-        redirect_uri: this.config.redirectUri,
-        code_verifier: pending.verifier,
-      });
-      const resourceUri = this.resourceUri?.trim();
-      if (resourceUri) form.set("resource", resourceUri);
-      const response = await fetch(this.config.tokenEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-        body: form,
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      const tokens = await readTokenResponse(response);
+      const sessionBridge = this.options?.getSessionBridge?.();
+      let tokens: AccountCenterTokenSet;
+
+      if (sessionBridge?.exchangeCode) {
+        const exchanged = await sessionBridge.exchangeCode({
+          code,
+          codeVerifier: pending.verifier,
+          redirectUri: this.config.redirectUri,
+          organization: pendingOrganization,
+          state: returnedState,
+        });
+        if (isExternalSessionResult(exchanged)) {
+          this.store.getState().setExternalAuthenticated();
+          await this.store.flushPersistence();
+          const target = sanitizeSameOriginRedirect(pending.redirectTo) ?? "/";
+          this.lastCallbackRedirectTo = undefined;
+          return { handled: true, redirectTo: target, organization: pendingOrganization };
+        }
+        tokens = normalizeTokenSet(exchanged, this.isRefreshDisabled());
+      } else {
+        const form = new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: this.config.clientId,
+          code,
+          redirect_uri: this.config.redirectUri,
+          code_verifier: pending.verifier,
+        });
+        const resourceUri = this.resourceUri?.trim();
+        if (resourceUri) form.set("resource", resourceUri);
+        const response = await fetch(this.config.tokenEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+          body: form,
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        tokens = await readTokenResponse(response, {
+          disableRefreshToken: this.isRefreshDisabled(),
+        });
+      }
+
+      const claims = extractTokenClaims(tokens);
+      if (expectedOrganization && claims?.owner !== expectedOrganization) {
+        this.store.getState().clearTokens();
+        throw new AccountCenterError({
+          code: "TENANT_MISMATCH",
+          message: "登录账号不属于当前组织",
+          retryable: false,
+        });
+      }
+
+      const validateTokenClaims =
+        this.options?.getValidateTokenClaims?.() ?? this.config.validateTokenClaims;
+      if (validateTokenClaims) {
+        await validateTokenClaims(claims ?? {}, { expectedOrganization });
+      }
+
       this.store.getState().setTokens(tokens);
       await this.store.flushPersistence();
       const target = sanitizeSameOriginRedirect(pending.redirectTo) ?? "/";
       this.lastCallbackRedirectTo = undefined;
-      window.location.replace(target);
-      return true;
+      return { handled: true, redirectTo: target, organization: pendingOrganization };
     } catch (error) {
       this.store.getState().clearTokens();
       throw error;
@@ -293,12 +412,12 @@ export class AccountCenterOAuthClient {
     const tokens = this.store.getState().tokens;
     if (!tokens) throw new Error("Authentication required");
     if (tokens.expiresAt - 30_000 > Date.now()) return tokens.accessToken;
-    if (!tokens.refreshToken) {
+    if (this.isRefreshDisabled() || !tokens.refreshToken) {
       this.store.getState().clearTokens();
       throw new Error("Authentication expired");
     }
     if (!this.refreshPromise) {
-      this.refreshPromise = this.refresh(tokens.refreshToken).finally(() => {
+      this.refreshPromise = this.refresh(tokens.refreshToken, tokens).finally(() => {
         this.refreshPromise = null;
       });
     }
@@ -310,7 +429,14 @@ export class AccountCenterOAuthClient {
     this.store.getState().clearTokens();
   }
 
-  private async refresh(refreshToken: string): Promise<string> {
+  private async refresh(
+    refreshToken: string,
+    previousTokens: AccountCenterTokenSet,
+  ): Promise<string> {
+    if (this.isRefreshDisabled()) {
+      this.store.getState().clearTokens();
+      throw new Error("Authentication expired");
+    }
     const form = new URLSearchParams({
       grant_type: "refresh_token",
       client_id: this.config.clientId,
@@ -326,7 +452,37 @@ export class AccountCenterOAuthClient {
         credentials: "same-origin",
         cache: "no-store",
       });
-      const tokens = await readTokenResponse(response, refreshToken);
+      const tokens = await readTokenResponse(response, {
+        disableRefreshToken: false,
+        previousRefreshToken: refreshToken,
+      });
+
+      const oldClaims = extractTokenClaims(previousTokens);
+      const newClaims = extractTokenClaims(tokens);
+      const oldSub = typeof oldClaims?.sub === "string" ? oldClaims.sub : "";
+      const newSub = typeof newClaims?.sub === "string" ? newClaims.sub : "";
+      const oldOwner = typeof oldClaims?.owner === "string" ? oldClaims.owner : "";
+      const newOwner = typeof newClaims?.owner === "string" ? newClaims.owner : "";
+      const expectedOrg =
+        (this.config.expectedOrganization ?? this.config.organization)?.trim() || undefined;
+
+      if (
+        !oldSub
+        || !newSub
+        || !oldOwner
+        || !newOwner
+        || oldSub !== newSub
+        || oldOwner !== newOwner
+        || (expectedOrg && newOwner !== expectedOrg)
+      ) {
+        this.store.getState().clearTokens();
+        throw new AccountCenterError({
+          code: "TENANT_MISMATCH",
+          message: "刷新令牌返回了不匹配的账号或组织",
+          retryable: false,
+        });
+      }
+
       this.store.getState().setTokens(tokens);
       return tokens.accessToken;
     } catch (error) {

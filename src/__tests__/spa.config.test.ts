@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validateAccountCenterSpaConfig } from "../spa/config";
+import { isRefreshTokenDisabled, resolveStorageKey, validateAccountCenterSpaConfig } from "../spa/config";
 import type { AccountCenterSpaConfig } from "../spa/types";
 
 function createConfig(allowInsecureHttp?: boolean): AccountCenterSpaConfig {
@@ -61,27 +61,79 @@ describe("validateAccountCenterSpaConfig", () => {
     expect(() => validateAccountCenterSpaConfig(config)).not.toThrow();
   });
 
-  it("rejects an unsafe sign-in organization and accepts a single path segment", () => {
+  it("rejects an unsafe sign-in organization or expectedOrganization and accepts a single path segment", () => {
     const invalid = createConfig(true);
     invalid.casdoor.organization = "org/a";
     expect(() => validateAccountCenterSpaConfig(invalid)).toThrow("organization must be a safe path segment");
 
+    const invalidExpected = createConfig(true);
+    invalidExpected.casdoor.expectedOrganization = "org/b";
+    expect(() => validateAccountCenterSpaConfig(invalidExpected)).toThrow(
+      "expectedOrganization must be a safe path segment",
+    );
+
     const valid = createConfig(true);
     valid.casdoor.organization = "org-a";
+    valid.casdoor.expectedOrganization = "org-a";
     expect(() => validateAccountCenterSpaConfig(valid)).not.toThrow();
   });
 
-  it("allows HTTP redirectUri outside localhost", () => {
-    const config = createConfig(true);
-    config.casdoor.redirectUri = "http://192.168.3.80:13000/login/callback";
-    expect(() => validateAccountCenterSpaConfig(config)).not.toThrow();
+  it("allows HTTP redirectUri outside localhost only when allowInsecureHttp is true", () => {
+    const denied = createConfig(false);
+    denied.casdoor.authorizationEndpoint = "https://casdoor.example.com/login/oauth/authorize";
+    denied.casdoor.redirectUri = "http://192.168.3.80:3001/login/callback";
+    expect(() => validateAccountCenterSpaConfig(denied)).toThrow(
+      "redirectUri must use HTTPS outside localhost",
+    );
+
+    const localhostHttp = createConfig(false);
+    localhostHttp.casdoor.authorizationEndpoint = "https://casdoor.example.com/login/oauth/authorize";
+    localhostHttp.casdoor.redirectUri = "http://localhost:3001/login/callback";
+    expect(() => validateAccountCenterSpaConfig(localhostHttp)).not.toThrow();
+
+    const allowed = createConfig(true);
+    allowed.casdoor.redirectUri = "http://192.168.3.80:3001/login/callback";
+    expect(() => validateAccountCenterSpaConfig(allowed)).not.toThrow();
   });
 
-  it("rejects non-HTTP protocols for redirectUri", () => {
+  it("rejects non-HTTP protocols for redirectUri even when allowInsecureHttp is true", () => {
     const config = createConfig(true);
     config.casdoor.redirectUri = "javascript:alert(1)";
     expect(() => validateAccountCenterSpaConfig(config)).toThrow(
       "redirectUri must use HTTP or HTTPS",
     );
+  });
+
+  it("allows omitting tokenEndpoint when session.exchangeCode is provided", () => {
+    const config = createConfig(true);
+    config.casdoor.tokenEndpoint = "";
+    expect(() => validateAccountCenterSpaConfig(config)).toThrow(
+      "tokenEndpoint must use a same-origin rewrite path",
+    );
+
+    config.session = {
+      exchangeCode: async () => ({ mode: "external" }),
+    };
+    expect(() => validateAccountCenterSpaConfig(config)).not.toThrow();
+  });
+
+  it("resolves storageKey and disableRefreshToken defaults per tenant configuration", () => {
+    expect(resolveStorageKey({ casdoor: { clientId: "spa-client" } })).toBe(
+      "account-center:spa-client",
+    );
+    expect(
+      resolveStorageKey({ casdoor: { clientId: "spa-client", organization: "acme" } }),
+    ).toBe("account-center:spa-client:acme");
+    expect(
+      resolveStorageKey({
+        storageKey: "custom-ns",
+        casdoor: { clientId: "spa-client", organization: "acme" },
+      }),
+    ).toBe("custom-ns");
+
+    expect(isRefreshTokenDisabled({})).toBe(false);
+    expect(isRefreshTokenDisabled({ organization: "acme" })).toBe(true);
+    expect(isRefreshTokenDisabled({ organization: "acme", disableRefreshToken: false })).toBe(false);
+    expect(isRefreshTokenDisabled({ disableRefreshToken: true })).toBe(true);
   });
 });

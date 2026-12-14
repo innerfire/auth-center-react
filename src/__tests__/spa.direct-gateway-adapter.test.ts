@@ -46,6 +46,31 @@ describe("DirectGatewayAdapter", () => {
     }));
   });
 
+  it("supports configurable credentials and skips Authorization when an external cookie session is used", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(PROFILE), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = createDirectGatewayAdapter({
+      baseUrl: "/gateway",
+      casdoorOrigin: "https://casdoor.example.com",
+      casdoorApplicationOwner: "built-in",
+      casdoorApplicationName: "genaiw-app",
+      credentials: "same-origin",
+      allowMissingAccessToken: true,
+      getAccessToken: vi.fn().mockRejectedValue(new Error("Authentication required")),
+      clearTokens: vi.fn(),
+    });
+
+    await expect(adapter.getProfile()).resolves.toMatchObject({ username: "alice" });
+    expect(fetchMock).toHaveBeenCalledWith("/gateway/v1/auth/profile", expect.objectContaining({
+      method: "GET",
+      credentials: "same-origin",
+      headers: expect.not.objectContaining({ Authorization: expect.anything() }),
+    }));
+  });
+
   it("maps nickname to displayName and never sends read-only fields", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(PROFILE), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);

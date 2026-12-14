@@ -1,13 +1,10 @@
 "use client";
 
 /**
- * @innerfire/auth-center-react — public API surface.
+ * @innerfire/auth-center-react — public headless API surface.
  *
- * Usage:
- *   import { AccountCenter, createDefaultAdapter } from "@innerfire/auth-center-react";
- *
- *   const adapter = createDefaultAdapter(fetch);
- *   <AccountCenter adapter={adapter} themeColor="#0075de" avatarSize={32} />
+ * UI components are distributed separately as UnoCSS / Tailwind compatible
+ * shadcn/jolio registry blocks under `registry/account-center/`.
  */
 
 // ─── Types ──────────────────────────────────────────────────────
@@ -27,24 +24,38 @@ export { createAccountCenterAuthScope } from "./auth-scope";
 // ─── Error (GENAIWDE-7) ───────────────────────────────────────
 export { AccountCenterError, isAccountCenterError } from "./error";
 
-// ─── Components ─────────────────────────────────────────────────
+// ─── Built-in Zero-Dependency UI Components ─────────────────────
 export { AccountCenter, AvatarImage } from "./components";
+export type { AvatarImageProps } from "./components";
+
+// ─── SPA Auth & Provider ────────────────────────────────────────
 export {
   AccountCenterProvider,
   AccountCenterCallback,
   useAccountCenterAuth,
   useOptionalAccountCenterAuth,
   useAccountCenterAdapter,
+  useOptionalAccountCenterAdapter,
   createDirectGatewayAdapter,
   sanitizeSameOriginRedirect,
+  validateAccountCenterSpaConfig,
+  isRefreshTokenDisabled,
+  resolveStorageKey,
+  decodeJwtPayload,
 } from "./spa";
 export type {
+  AccountCenterProviderProps,
+  AccountCenterCallbackProps,
   SanitizeRedirectOptions,
   AccountCenterAuthApi,
   AccountCenterAuthStatus,
+  AccountCenterCallbackResult,
   AccountCenterCasdoorConfig,
+  AccountCenterExternalSessionMode,
   AccountCenterGatewayConfig,
   AccountCenterRouteConfig,
+  AccountCenterSessionBridge,
+  AccountCenterSessionExchangeInput,
   AccountCenterSpaConfig,
   AccountCenterTokenSet,
   DirectGatewayAdapterOptions,
@@ -73,7 +84,7 @@ export {
 } from "./adapters/gateway-profile-adapter";
 export type { GatewayProfileAdapterOptions } from "./adapters/gateway-profile-adapter";
 
-// ─── Hooks ──────────────────────────────────────────────────────
+// ─── Headless Hooks ─────────────────────────────────────────────
 export {
   useProfile,
   useCapabilities,
@@ -82,16 +93,32 @@ export {
   useChangePassword,
   useLogout,
   useIsMobile,
+  useFocusTrap,
+  useResolvedAccountCenterAdapter,
+  useAccountCenterMenuState,
+  useEditProfileForm,
+  useChangePasswordForm,
+  useAvatarCropper,
   getProfileKey,
   shouldRetryProfileQuery,
   cancelAllProfileQueries,
   removeAllProfileCache,
 } from "./hooks";
+export type {
+  UseAccountCenterMenuStateOptions,
+  UseEditProfileFormOptions,
+  UseChangePasswordFormOptions,
+  UseAvatarCropperOptions,
+} from "./hooks";
 
 // ─── Utils ──────────────────────────────────────────────────────
 export {
   validateNickname,
+  validateProfileForm,
   validatePasswordChange,
   validateAvatarFile,
+  blobToDataUrl,
+  cropSquare,
   AVATAR_PLACEHOLDER,
 } from "./utils";
+export type { ProfileFormValues } from "./utils";

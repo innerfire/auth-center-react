@@ -1,8 +1,5 @@
 /**
  * Vitest global setup for jsdom environment.
- *
- * AntD v6 + jsdom lacks matchMedia and ResizeObserver — we polyfill both
- * so all component tests can render without "not implemented" warnings.
  */
 
 // ─── matchMedia polyfill ────────────────────────────────────────────
@@ -39,7 +36,7 @@ if (typeof window !== "undefined" && typeof globalThis.ResizeObserver === "undef
   });
 }
 
-// ─── PointerEvent polyfill (needed for Drawer/Popover interactions) ──
+// ─── PointerEvent polyfill ──────────────────────────────────────────
 if (typeof window !== "undefined" && typeof window.PointerEvent === "undefined") {
   const PointerEventMock = class PointerEvent extends Event {
     clientX = 0;
@@ -62,7 +59,7 @@ if (typeof window !== "undefined" && typeof window.PointerEvent === "undefined")
   });
 }
 
-// ─── clipboard stub ────────────────────────────────────────────────
+// ─── clipboard stub ─────────────────────────────────────────────────
 if (typeof navigator !== "undefined" && !navigator.clipboard) {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -73,7 +70,7 @@ if (typeof navigator !== "undefined" && !navigator.clipboard) {
   });
 }
 
-// ─── HTMLDialogElement (AntD Modal uses it in newer versions) ─────
+// ─── HTMLDialogElement polyfill ─────────────────────────────────────
 if (typeof HTMLDialogElement === "undefined") {
   Object.defineProperty(globalThis, "HTMLDialogElement", {
     configurable: true,

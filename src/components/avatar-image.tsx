@@ -1,6 +1,6 @@
-import React from "react";
-import { UserOutlined } from "@ant-design/icons";
-import { StyledAvatarFallback, StyledAvatarImage } from "./styles";
+import React, { useState } from "react";
+import { UserIcon } from "./icons";
+import { clampAvatarSize, TOKENS } from "./theme";
 
 export interface AvatarImageProps {
   src?: string | null;
@@ -12,36 +12,61 @@ export interface AvatarImageProps {
 export function AvatarImage({
   src,
   size = 32,
-  themeColor = "#0075de",
+  themeColor,
   className,
 }: AvatarImageProps) {
-  const [failed, setFailed] = React.useState(false);
+  const safeSize = clampAvatarSize(size);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
-  React.useEffect(() => setFailed(false), [src]);
+  const isFailed = !src || failedSrc === src;
+  const hasExplicitRing =
+    typeof themeColor === "string" && /^#[0-9a-f]{6}$/i.test(themeColor);
 
-  if (!src || failed) {
+  if (isFailed) {
     return (
-      <StyledAvatarFallback
+      <span
         role="img"
         aria-label="用户头像"
         className={className}
-        $size={size}
-        $themeColor={themeColor}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: safeSize,
+          height: safeSize,
+          borderRadius: "9999px",
+          backgroundColor: TOKENS.muted,
+          color: TOKENS.mutedForeground,
+          border: `1px solid ${hasExplicitRing ? themeColor : TOKENS.border}`,
+          flexShrink: 0,
+          boxSizing: "border-box",
+          userSelect: "none",
+        }}
       >
-        <UserOutlined aria-hidden />
-      </StyledAvatarFallback>
+        <UserIcon size={Math.max(14, Math.round(safeSize * 0.48))} />
+      </span>
     );
   }
 
   return (
-    <StyledAvatarImage
+    <img
       src={src}
       alt="用户头像"
-      width={size}
-      height={size}
+      width={safeSize}
+      height={safeSize}
       className={className}
-      $size={size}
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
+      style={{
+        display: "block",
+        width: safeSize,
+        height: safeSize,
+        borderRadius: "9999px",
+        objectFit: "cover",
+        border: hasExplicitRing ? `1.5px solid ${themeColor}` : "none",
+        boxShadow: hasExplicitRing ? undefined : "inset 0 0 0 1px rgba(0, 0, 0, 0.06)",
+        flexShrink: 0,
+        boxSizing: "border-box",
+      }}
     />
   );
 }

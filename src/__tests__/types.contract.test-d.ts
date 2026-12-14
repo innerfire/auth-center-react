@@ -15,9 +15,9 @@ const validAdapter = {
   adapter: {} as import("../types").AccountCenterAdapter,
 } satisfies AccountCenterProps;
 
-const noClassName = {
-  // @ts-expect-error className is intentionally not part of the visual contract.
-  className: "custom",
+const withNotify = {
+  onNotify: () => undefined,
+  className: "custom-wrapper",
 } satisfies AccountCenterProps;
 
 const noStyle = {
@@ -49,7 +49,7 @@ void defaults;
 void configured;
 void noAdapter;
 void validAdapter;
-void noClassName;
+void withNotify;
 void noStyle;
 void noItems;
 void noEndpoint;

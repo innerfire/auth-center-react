@@ -1,20 +1,42 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { createAccountCenterAuthScope, type AccountCenterAuthScope } from "../auth-scope";
 import type { AccountCenterAdapter } from "../types";
 import { createAccountCenterAuthStore } from "./auth-store";
-import { validateAccountCenterSpaConfig } from "./config";
+import {
+  isRefreshTokenDisabled,
+  resolveStorageKey,
+  validateAccountCenterSpaConfig,
+} from "./config";
 import { buildCasdoorLogoutUrl, createDirectGatewayAdapter } from "./direct-gateway-adapter";
-import { AccountCenterOAuthClient } from "./oauth-client";
+import { AccountCenterOAuthClient, type HandleCallbackResult } from "./oauth-client";
 import { getCurrentRedirectTarget, sanitizeSameOriginRedirect } from "./redirect";
-import type { AccountCenterAuthApi, AccountCenterSpaConfig } from "./types";
+import type {
+  AccountCenterAuthApi,
+  AccountCenterCallbackResult,
+  AccountCenterCasdoorConfig,
+  AccountCenterSessionBridge,
+  AccountCenterSpaConfig,
+} from "./types";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 interface AccountCenterSpaContextValue extends AccountCenterAuthApi {
   adapter: AccountCenterAdapter;
-  getCallbackErrorUrl: () => string;
+  handleCallbackWithResult: (options?: { autoRedirect?: boolean }) => Promise<HandleCallbackResult>;
+  getCallbackErrorUrl: (errorRedirectPath?: string) => string;
 }
 
 const AccountCenterSpaContext = createContext<AccountCenterSpaContextValue | null>(null);
@@ -37,65 +59,242 @@ export interface AccountCenterProviderProps {
 }
 
 export function AccountCenterProvider({ config, children }: AccountCenterProviderProps) {
-  const [resources] = useState(() => {
-    validateAccountCenterSpaConfig(config);
-    const storageKey = config.storageKey ?? `account-center:${config.casdoor.clientId}`;
-    const store = createAccountCenterAuthStore(storageKey);
-    const oauth = new AccountCenterOAuthClient(config.casdoor, config.gateway.resourceUri, store, storageKey);
+  const callbacksRef = useRef<{
+    validateTokenClaims?: AccountCenterCasdoorConfig["validateTokenClaims"];
+    session?: AccountCenterSessionBridge;
+  }>({
+    validateTokenClaims: config.casdoor.validateTokenClaims,
+    session: config.session,
+  });
+
+  useIsomorphicLayoutEffect(() => {
+    callbacksRef.current = {
+      validateTokenClaims: config.casdoor.validateTokenClaims,
+      session: config.session,
+    };
+  });
+
+  const authorizationEndpoint = config.casdoor.authorizationEndpoint;
+  const allowInsecureHttp = config.casdoor.allowInsecureHttp;
+  const tokenEndpoint = config.casdoor.tokenEndpoint;
+  const clientId = config.casdoor.clientId;
+  const applicationOwner = config.casdoor.applicationOwner;
+  const applicationName = config.casdoor.applicationName;
+  const organization = config.casdoor.organization;
+  const expectedOrganization = config.casdoor.expectedOrganization;
+  const disableRefreshToken = config.casdoor.disableRefreshToken;
+  const redirectUri = config.casdoor.redirectUri;
+  const scopesKey = (config.casdoor.scopes ?? ["openid", "profile", "email"]).join(" ");
+
+  const baseUrl = config.gateway.baseUrl;
+  const resourceUri = config.gateway.resourceUri;
+  const credentials = config.gateway.credentials;
+
+  const afterLogin = config.routes?.afterLogin ?? "/";
+  const afterLogout = config.routes?.afterLogout ?? "/login";
+  const storageKey = resolveStorageKey({
+    storageKey: config.storageKey,
+    casdoor: { clientId, organization },
+  });
+  const avatarUploadCap = config.capabilities?.avatarUpload;
+  const passwordChangeCap = config.capabilities?.passwordChange;
+  const degradedReasonsKey = (config.degradedReasons ?? []).join("\u0000");
+  const hasExchangeCode = Boolean(config.session?.exchangeCode);
+  const hasExternalStatusResolver = Boolean(config.session?.resolveExternalStatus);
+
+  const resources = useMemo(() => {
+    const normalizedCasdoor: AccountCenterCasdoorConfig = {
+      authorizationEndpoint,
+      allowInsecureHttp,
+      tokenEndpoint,
+      clientId,
+      applicationOwner,
+      applicationName,
+      organization,
+      expectedOrganization,
+      disableRefreshToken,
+      redirectUri,
+      scopes: scopesKey ? scopesKey.split(" ") : ["openid", "profile", "email"],
+    };
+    const normalizedConfig: AccountCenterSpaConfig = {
+      casdoor: normalizedCasdoor,
+      gateway: { baseUrl, resourceUri, credentials },
+      routes: { afterLogin, afterLogout },
+      storageKey,
+      capabilities:
+        avatarUploadCap !== undefined || passwordChangeCap !== undefined
+          ? {
+              avatarUpload: avatarUploadCap ?? false,
+              passwordChange: passwordChangeCap ?? true,
+            }
+          : undefined,
+      degradedReasons: degradedReasonsKey ? degradedReasonsKey.split("\u0000") : undefined,
+      session: hasExchangeCode ? { exchangeCode: async () => ({ mode: "external" }) } : undefined,
+    };
+
+    validateAccountCenterSpaConfig(normalizedConfig);
+
+    const refreshDisabled = isRefreshTokenDisabled(normalizedCasdoor);
+    const store = createAccountCenterAuthStore(storageKey, {
+      disableRefreshToken: refreshDisabled,
+      deferUnauthenticatedHydration: hasExternalStatusResolver,
+    });
+    const oauth = new AccountCenterOAuthClient(
+      normalizedCasdoor,
+      resourceUri,
+      store,
+      storageKey,
+      {
+        getValidateTokenClaims: () => callbacksRef.current.validateTokenClaims,
+        getSessionBridge: () => callbacksRef.current.session,
+      },
+    );
     let authScope: AccountCenterAuthScope = createAccountCenterAuthScope();
     const adapter = createDirectGatewayAdapter({
-      baseUrl: config.gateway.baseUrl,
+      baseUrl,
       getAccessToken: () => oauth.getAccessToken(),
       clearTokens: () => oauth.clear(),
       getAuthScope: () => authScope,
-      capabilities: config.capabilities,
-      degradedReasons: config.degradedReasons,
-      casdoorOrigin: new URL(config.casdoor.authorizationEndpoint).origin,
-      casdoorApplicationOwner: config.casdoor.applicationOwner,
-      casdoorApplicationName: config.casdoor.applicationName,
-      afterLogoutPath: config.routes?.afterLogout ?? "/login",
+      capabilities: normalizedConfig.capabilities,
+      degradedReasons: normalizedConfig.degradedReasons,
+      casdoorOrigin: new URL(authorizationEndpoint).origin,
+      casdoorApplicationOwner: applicationOwner,
+      casdoorApplicationName: applicationName,
+      afterLogoutPath: afterLogout,
+      credentials,
+      allowMissingAccessToken: hasExternalStatusResolver,
     });
+
     return {
       store,
       oauth,
       adapter,
-      rotateScope: () => { authScope = createAccountCenterAuthScope(); },
+      rotateScope: () => {
+        authScope = createAccountCenterAuthScope();
+      },
       queryClient: new QueryClient({
         defaultOptions: { queries: { refetchOnWindowFocus: false } },
       }),
+      afterLogin,
+      afterLogout,
+      casdoorOrigin: new URL(authorizationEndpoint).origin,
+      applicationOwner,
+      applicationName,
     };
-  });
+  }, [
+    afterLogin,
+    afterLogout,
+    allowInsecureHttp,
+    applicationName,
+    applicationOwner,
+    authorizationEndpoint,
+    avatarUploadCap,
+    baseUrl,
+    clientId,
+    credentials,
+    degradedReasonsKey,
+    disableRefreshToken,
+    expectedOrganization,
+    hasExchangeCode,
+    hasExternalStatusResolver,
+    organization,
+    passwordChangeCap,
+    redirectUri,
+    resourceUri,
+    scopesKey,
+    storageKey,
+    tokenEndpoint,
+  ]);
+
   const status = useStore(resources.store, (state) => state.status);
-  const previousTokenRef = useRef(resources.store.getState().tokens?.accessToken);
+  const previousTokenRef = useRef<string | undefined>(resources.store.getState().tokens?.accessToken);
   const unauthorizedLogoutRef = useRef(false);
 
-  useEffect(() => resources.store.subscribe((state) => {
-    const accessToken = state.tokens?.accessToken;
-    if (previousTokenRef.current !== accessToken) {
-      previousTokenRef.current = accessToken;
-      resources.rotateScope();
+  useEffect(() => {
+    unauthorizedLogoutRef.current = false;
+    previousTokenRef.current = resources.store.getState().tokens?.accessToken;
+    const unsubscribe = resources.store.subscribe((state) => {
+      if (state.status === "authenticated") {
+        unauthorizedLogoutRef.current = false;
+      }
+      const accessToken = state.tokens?.accessToken;
+      if (previousTokenRef.current !== accessToken) {
+        previousTokenRef.current = accessToken;
+        resources.rotateScope();
+        resources.queryClient.clear();
+      }
+    });
+    return () => {
+      unsubscribe();
       resources.queryClient.clear();
+    };
+  }, [resources]);
+
+  useEffect(() => {
+    if (!hasExternalStatusResolver) return;
+    const resolver = callbacksRef.current.session?.resolveExternalStatus;
+    if (!resolver) return;
+    let cancelled = false;
+
+    const runResolve = async () => {
+      try {
+        const resolved = await resolver();
+        if (cancelled) return;
+        if (resolved === "authenticated") {
+          if (!resources.store.getState().tokens) {
+            resources.store.getState().setExternalAuthenticated();
+          }
+          return;
+        }
+        if (!resources.store.getState().tokens) {
+          resources.store.getState().clearTokens();
+        }
+      } catch {
+        if (!cancelled && !resources.store.getState().tokens) {
+          resources.store.getState().clearTokens();
+        }
+      }
+    };
+
+    if (resources.store.persist.hasHydrated()) {
+      void runResolve();
+      return () => {
+        cancelled = true;
+      };
     }
-  }), [resources]);
+
+    const unsubHydrate = resources.store.persist.onFinishHydration(() => {
+      void runResolve();
+    });
+    return () => {
+      cancelled = true;
+      unsubHydrate();
+    };
+  }, [hasExternalStatusResolver, resources]);
 
   const login = useCallback(
-    (redirectTo?: string) => resources.oauth.login(redirectTo ?? config.routes?.afterLogin ?? "/"),
-    [config.routes?.afterLogin, resources.oauth],
+    (redirectTo?: string) => resources.oauth.login(redirectTo ?? resources.afterLogin),
+    [resources],
   );
 
-  const handleCallback = useCallback(() => resources.oauth.handleCallback(), [resources.oauth]);
-  const getAccessToken = useCallback(() => resources.oauth.getAccessToken(), [resources.oauth]);
+  const handleCallback = useCallback(() => resources.oauth.handleCallback(), [resources]);
+  const handleCallbackWithResult = useCallback(
+    (options?: { autoRedirect?: boolean }) => resources.oauth.handleCallbackWithResult(options),
+    [resources],
+  );
+  const getAccessToken = useCallback(() => resources.oauth.getAccessToken(), [resources]);
 
   const logout = useCallback(async () => {
     if (typeof window === "undefined") return;
     const redirectTarget = getCurrentRedirectTarget({ stripSession: true });
     window.dispatchEvent(new CustomEvent("auth:exit-start", { detail: { reason: "logout" } }));
     let destination = localExitPath(
-      config.routes?.afterLogout ?? "/login",
+      resources.afterLogout,
       "logout",
       redirectTarget,
     );
     try {
+      await callbacksRef.current.session?.clearExternalSession?.().catch(() => undefined);
       const result = await resources.adapter.logout("logout", redirectTarget);
       destination = result.logoutUrl || destination;
     } catch {
@@ -104,7 +303,7 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
       await resources.store.flushPersistence();
       window.location.assign(destination);
     }
-  }, [config.routes?.afterLogout, resources.adapter, resources.oauth, resources.store]);
+  }, [resources]);
 
   useEffect(() => {
     const handleUnauthorized = () => {
@@ -113,46 +312,44 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
       const redirectTarget = getCurrentRedirectTarget({ stripSession: false });
       window.dispatchEvent(new CustomEvent("auth:exit-start", { detail: { reason: "unauthorized" } }));
       let destination = localExitPath(
-        config.routes?.afterLogout ?? "/login",
+        resources.afterLogout,
         "unauthorized",
         redirectTarget,
       );
-      void resources.adapter.logout("unauthorized", redirectTarget).then((result) => {
-        destination = result.logoutUrl || destination;
-      }).catch(() => {
-        try {
-          destination = buildCasdoorLogoutUrl(
-            new URL(config.casdoor.authorizationEndpoint).origin,
-            config.casdoor.applicationOwner,
-            config.casdoor.applicationName,
-            config.routes?.afterLogout ?? "/login",
-            "unauthorized",
-            redirectTarget,
-          );
-        } catch {
-          // Invalid front-channel configuration must not prevent local exit.
-        }
-      }).finally(async () => {
-        resources.oauth.clear();
-        await resources.store.flushPersistence();
-        window.location.replace(destination);
-      });
+      void Promise.resolve()
+        .then(() => callbacksRef.current.session?.clearExternalSession?.().catch(() => undefined))
+        .then(() => resources.adapter.logout("unauthorized", redirectTarget))
+        .then((result) => {
+          destination = result.logoutUrl || destination;
+        })
+        .catch(() => {
+          try {
+            destination = buildCasdoorLogoutUrl(
+              resources.casdoorOrigin,
+              resources.applicationOwner,
+              resources.applicationName,
+              resources.afterLogout,
+              "unauthorized",
+              redirectTarget,
+            );
+          } catch {
+            // Invalid front-channel configuration must not prevent local exit.
+          }
+        })
+        .finally(async () => {
+          resources.oauth.clear();
+          await resources.store.flushPersistence();
+          window.location.replace(destination);
+        });
     };
     window.addEventListener("auth:unauthorized", handleUnauthorized);
     return () => window.removeEventListener("auth:unauthorized", handleUnauthorized);
-  }, [
-    config.casdoor.applicationName,
-    config.casdoor.applicationOwner,
-    config.casdoor.authorizationEndpoint,
-    config.routes?.afterLogout,
-    resources.adapter,
-    resources.oauth,
-    resources.store,
-  ]);
+  }, [resources]);
 
   const getCallbackErrorUrl = useCallback(
-    () => resources.oauth.getCallbackErrorUrl(config.routes?.afterLogout ?? "/login"),
-    [config.routes?.afterLogout, resources.oauth],
+    (errorRedirectPath?: string) =>
+      resources.oauth.getCallbackErrorUrl(errorRedirectPath ?? resources.afterLogout),
+    [resources],
   );
 
   const value = useMemo<AccountCenterSpaContextValue>(() => ({
@@ -161,9 +358,19 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
     login,
     logout,
     handleCallback,
+    handleCallbackWithResult,
     getAccessToken,
     getCallbackErrorUrl,
-  }), [getAccessToken, getCallbackErrorUrl, handleCallback, login, logout, resources.adapter, status]);
+  }), [
+    getAccessToken,
+    getCallbackErrorUrl,
+    handleCallback,
+    handleCallbackWithResult,
+    login,
+    logout,
+    resources.adapter,
+    status,
+  ]);
 
   return (
     <AccountCenterSpaContext.Provider value={value}>
@@ -192,14 +399,51 @@ export function useOptionalAccountCenterAdapter(): AccountCenterAdapter | undefi
   return useContext(AccountCenterSpaContext)?.adapter;
 }
 
-export function AccountCenterCallback() {
+export interface AccountCenterCallbackProps {
+  onSuccess?: (result: AccountCenterCallbackResult) => void;
+  onError?: (error: unknown) => void;
+  errorRedirectPath?: string;
+}
+
+export function AccountCenterCallback({
+  onSuccess,
+  onError,
+  errorRedirectPath,
+}: AccountCenterCallbackProps = {}) {
   const value = useContext(AccountCenterSpaContext);
   if (!value) throw new Error("AccountCenterCallback must be used inside AccountCenterProvider");
-  const { handleCallback, getCallbackErrorUrl } = value;
+  const { handleCallbackWithResult, getCallbackErrorUrl } = value;
+
+  const onSuccessRef = useRef(onSuccess);
+  const onErrorRef = useRef(onError);
+  useIsomorphicLayoutEffect(() => {
+    onSuccessRef.current = onSuccess;
+    onErrorRef.current = onError;
+  });
+
   useEffect(() => {
-    void handleCallback().catch(() => {
-      window.location.replace(getCallbackErrorUrl());
-    });
-  }, [getCallbackErrorUrl, handleCallback]);
+    let cancelled = false;
+    const hasOnSuccess = Boolean(onSuccessRef.current);
+    void handleCallbackWithResult({ autoRedirect: !hasOnSuccess })
+      .then((result) => {
+        if (cancelled || !result.handled) return;
+        onSuccessRef.current?.({
+          redirectTo: result.redirectTo,
+          organization: result.organization,
+        });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (onErrorRef.current) {
+          onErrorRef.current(error);
+          return;
+        }
+        window.location.replace(getCallbackErrorUrl(errorRedirectPath));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [errorRedirectPath, getCallbackErrorUrl, handleCallbackWithResult]);
+
   return null;
 }

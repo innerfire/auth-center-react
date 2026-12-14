@@ -14,7 +14,7 @@ type LogoutReason = "logout" | "unauthorized";
 
 interface DirectGatewayAdapterOptions {
   baseUrl: string;
-  getAccessToken(): Promise<string>;
+  getAccessToken(): Promise<string | undefined>;
   clearTokens(): void;
   getAuthScope?: () => AccountCenterAuthScope;
   capabilities?: AccountProfile["capabilities"];
@@ -26,6 +26,10 @@ interface DirectGatewayAdapterOptions {
   casdoorApplicationName: string;
   /** Same-origin route that Casdoor returns to after a successful logout. */
   afterLogoutPath?: string;
+  /** Fetch credentials policy for Gateway requests (defaults to `"omit"`). */
+  credentials?: RequestCredentials;
+  /** Allow sending Gateway requests without a local Bearer token (for external cookie sessions). */
+  allowMissingAccessToken?: boolean;
 }
 
 function joinUrl(baseUrl: string, path: string): string {
@@ -159,6 +163,9 @@ export function createDirectGatewayAdapter(options: DirectGatewayAdapterOptions)
   });
   const degradedReasons = Object.freeze([...(options.degradedReasons ?? [])]);
   const fallbackScope = createAccountCenterAuthScope();
+  const credentials = options.credentials ?? "omit";
+  const allowMissingByPolicy =
+    Boolean(options.allowMissingAccessToken) || credentials !== "omit";
 
   async function request(
     path: string,
@@ -170,7 +177,12 @@ export function createDirectGatewayAdapter(options: DirectGatewayAdapterOptions)
     try {
       accessToken = await options.getAccessToken();
     } catch (error) {
-      if (!allowMissingToken) throw error;
+      const canSkipMissingToken =
+        allowMissingToken
+        || (allowMissingByPolicy
+          && error instanceof Error
+          && error.message === "Authentication required");
+      if (!canSkipMissingToken) throw error;
     }
     let response: Response;
     try {
@@ -181,7 +193,7 @@ export function createDirectGatewayAdapter(options: DirectGatewayAdapterOptions)
           ...init.headers,
           ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
         },
-        credentials: "omit",
+        credentials,
         cache: "no-store",
       });
     } catch {

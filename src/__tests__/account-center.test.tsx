@@ -437,4 +437,199 @@ describe("Headless AccountCenter hooks", () => {
     act(() => result.current.setScale(1.8));
     expect(result.current.scale).toBe(1.8);
   });
+
+  it("uses contain-fit baseSize, zooms around center, and renders identical preview and export canvases", async () => {
+    let mockNaturalWidth = 2000;
+    let mockNaturalHeight = 1000;
+
+    class MockFileReader {
+      result: string | ArrayBuffer | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:image/jpeg;base64,ZmFrZQ==";
+        this.onload?.();
+      }
+    }
+
+    class MockImage {
+      naturalWidth = mockNaturalWidth;
+      naturalHeight = mockNaturalHeight;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        this.naturalWidth = mockNaturalWidth;
+        this.naturalHeight = mockNaturalHeight;
+        this.onload?.();
+      }
+    }
+
+    const fillRect = vi.fn();
+    const drawImage = vi.fn();
+    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      fillStyle: "",
+      fillRect,
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => {
+      cb(new Blob(["cropped"], { type: "image/jpeg" }));
+    });
+
+    vi.stubGlobal("FileReader", MockFileReader);
+    vi.stubGlobal("Image", MockImage);
+    const originalDpr = window.devicePixelRatio;
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
+
+    try {
+      const { result } = renderHook(() => useAvatarCropper({ open: true }));
+      const jpegFile = new File(["img"], "photo.jpg", { type: "image/jpeg" });
+
+      await act(async () => {
+        expect(await result.current.selectFile(jpegFile)).toBe(true);
+      });
+      // Contain-fit: 2000x1000 landscape fits entirely inside 240x240 as 240x120
+      expect(result.current.baseSize).toEqual({ width: 240, height: 120 });
+      expect(result.current.stageRect).toEqual({ x: 0, y: 60, width: 240, height: 120 });
+
+      const stage = document.createElement("div");
+      act(() => {
+        result.current.stageProps.onPointerDown({
+          clientX: 100,
+          clientY: 100,
+          pointerId: 1,
+          currentTarget: stage,
+        } as unknown as React.PointerEvent<HTMLElement>);
+      });
+      act(() => {
+        result.current.stageProps.onPointerMove({
+          clientX: 120,
+          clientY: 90,
+          pointerId: 1,
+          currentTarget: stage,
+        } as unknown as React.PointerEvent<HTMLElement>);
+      });
+      act(() => {
+        result.current.stageProps.onPointerUp({
+          pointerId: 1,
+          currentTarget: stage,
+        } as unknown as React.PointerEvent<HTMLElement>);
+      });
+      expect(result.current.offset).toEqual({ x: 20, y: -10 });
+
+      // Zooming around crop-box center scales offset proportionally (20,-10 -> 30,-15)
+      act(() => result.current.setScale(1.5));
+      expect(result.current.offset).toEqual({ x: 30, y: -15 });
+
+      const previewCanvas = document.createElement("canvas");
+      result.current.renderPreview(previewCanvas);
+
+      const expectedStageW = 240 * 1.5; // 360
+      const expectedStageH = 120 * 1.5; // 180
+      const expectedStageX = (240 - expectedStageW) / 2 + 30; // -30
+      const expectedStageY = (240 - expectedStageH) / 2 - 15; // 15
+
+      expect(fillRect).toHaveBeenLastCalledWith(0, 0, 240, 240);
+      expect(drawImage).toHaveBeenLastCalledWith(
+        expect.any(MockImage),
+        expectedStageX,
+        expectedStageY,
+        expectedStageW,
+        expectedStageH,
+      );
+
+      await act(async () => {
+        const blob = await result.current.crop();
+        expect(blob).toBeInstanceOf(Blob);
+      });
+
+      const ratio = 512 / 240;
+      expect(fillRect).toHaveBeenLastCalledWith(0, 0, 512, 512);
+      expect(drawImage).toHaveBeenLastCalledWith(
+        expect.any(MockImage),
+        expectedStageX * ratio,
+        expectedStageY * ratio,
+        expectedStageW * ratio,
+        expectedStageH * ratio,
+      );
+
+      // Portrait image (1000x2000) contain-fits inside 240x240 -> baseSize 120x240
+      mockNaturalWidth = 1000;
+      mockNaturalHeight = 2000;
+      await act(async () => {
+        expect(await result.current.selectFile(jpegFile)).toBe(true);
+      });
+      expect(result.current.baseSize).toEqual({ width: 120, height: 240 });
+      expect(result.current.stageRect).toEqual({ x: 60, y: 0, width: 120, height: 240 });
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: originalDpr });
+      getContextSpy.mockRestore();
+      toBlobSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders a square cropper frame with canvas preview in AccountCenter", async () => {
+    class MockFileReader {
+      result: string | ArrayBuffer | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:image/jpeg;base64,ZmFrZQ==";
+        this.onload?.();
+      }
+    }
+
+    class MockImage {
+      naturalWidth = 2000;
+      naturalHeight = 1000;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        this.onload?.();
+      }
+    }
+
+    const drawImage = vi.fn();
+    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      fillStyle: "",
+      fillRect: vi.fn(),
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+
+    vi.stubGlobal("FileReader", MockFileReader);
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const adapter = createAdapter();
+      const Wrapper = createWrapper();
+      render(
+        <Wrapper>
+          <AccountCenter adapter={adapter} />
+        </Wrapper>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
+      const editItem = await screen.findByRole("menuitem", { name: "编辑资料" });
+      await waitFor(() => expect(editItem).not.toBeDisabled());
+      fireEvent.click(editItem);
+
+      fireEvent.click(await screen.findByRole("button", { name: "更换头像" }));
+      await screen.findByRole("dialog", { name: "裁剪头像" });
+
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+      const jpegFile = new File(["img"], "photo.jpg", { type: "image/jpeg" });
+      fireEvent.change(fileInput, { target: { files: [jpegFile] } });
+
+      const previewCanvas = await screen.findByRole("img", { name: "裁剪预览" });
+      expect(previewCanvas.tagName).toBe("CANVAS");
+      expect(drawImage).toHaveBeenCalled();
+
+      const cropFrame = document.querySelector('[data-crop-frame="square"]') as HTMLElement | null;
+      expect(cropFrame).not.toBeNull();
+      expect(cropFrame?.style.borderRadius).not.toBe("9999px");
+    } finally {
+      getContextSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });

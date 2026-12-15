@@ -36,7 +36,7 @@ import {
 const config = {
   casdoor: {
     authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
-    tokenEndpoint: "/casdoor-spa/token",
+    // 可选，省略时默认走 `${gateway.baseUrl}/v1/auth/oauth/token`
     clientId: "spa-public-client",
     applicationOwner: "built-in",
     applicationName: "genaiw-app",
@@ -71,15 +71,13 @@ export function CallbackPage() {
 
 ### 同源 Rewrite 示例（Vite / Next.js / Nginx）
 
+除浏览器顶层授权跳转 `${casdoorOrigin}/login/oauth/authorize` 外，换票、刷新、资料、头像、改密、登出均通过 Gateway 代理（`casdoor.tokenEndpoint` 默认为 `${gateway.baseUrl}/v1/auth/oauth/token`，`capabilities.avatarUpload` 默认为 `true`；如需独立覆写 `tokenEndpoint` 或配合 `session.exchangeCode` 传 `""` 仍支持）：
+
 ```ts
 // next.config.ts 或 Vite server.proxy
 {
   source: "/gateway/:path*",
   destination: `${gatewayOrigin}/:path*`,
-},
-{
-  source: "/casdoor-spa/token",
-  destination: `${casdoorOrigin}/api/login/oauth/access_token`,
 }
 ```
 
@@ -107,7 +105,6 @@ Casdoor 共享应用（`IsShared=true`）通常归属 `built-in`，其 `RefreshT
 const tenantConfig = {
   casdoor: {
     authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
-    tokenEndpoint: "/casdoor-spa/token",
     clientId: "spa-public-client",
     applicationOwner: "built-in",
     applicationName: "genaiw-app",
@@ -202,7 +199,7 @@ npx shadcn@latest add https://your-registry-host/r/account-center.json
 - `useAccountCenterMenuState({ adapter, authScope })`：菜单开关、桌面/移动断点、键盘焦点陷阱与方向键导航、编辑/改密/登出弹窗状态机。
 - `useEditProfileForm({ adapter, open, onSuccess, onError })`：资料表单状态、NFC 规范化、差量字段提交与待上传头像预览生命周期管理。
 - `useChangePasswordForm({ adapter, open, onSuccess, onError })`：原密码/新密码/确认密码校验、502/504 不确定态提示与修改后自动重认证登出。
-- `useAvatarCropper({ open, outputSize, stageSize, onCropped, onError })`：JPG/PNG 与 2 MiB 校验、Pointer 拖拽/缩放状态及 Canvas 1:1 裁剪导出。
+- `useAvatarCropper({ open, outputSize, stageSize, onCropped, onError })`：JPG/PNG 校验、Pointer 拖拽/缩放状态及 Canvas 1:1 裁剪导出。
 - 底层 Query / Mutation Hooks：`useProfile`、`useCapabilities`、`usePatchProfile`、`useUploadAvatar`、`useChangePassword`、`useLogout`、`useIsMobile`。
 - 校验与工具：`validateNickname`、`validateProfileForm`、`validatePasswordChange`、`validateAvatarFile`、`decodeJwtPayload`、`resolveStorageKey`、`isRefreshTokenDisabled`。
 

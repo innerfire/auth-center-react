@@ -18,6 +18,7 @@ export { sanitizeSameOriginRedirect } from "./redirect";
 export type { SanitizeRedirectOptions } from "./redirect";
 export {
   validateAccountCenterSpaConfig,
+  resolveTokenEndpoint,
   isRefreshTokenDisabled,
   resolveStorageKey,
 } from "./config";

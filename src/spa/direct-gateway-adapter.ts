@@ -146,9 +146,19 @@ async function gatewayError(response: Response): Promise<AccountCenterError> {
   }
   const code = upstreamCode ?? errorCodeForStatus(response.status);
   const uncertainPasswordResult = response.status === 502 || response.status === 504;
+  let message = "账户服务请求失败";
+  if (uncertainPasswordResult) {
+    message = "请求结果不确定，请勿自动重试";
+  } else if (response.status === 413) {
+    message = "上传文件超出服务端允许的大小上限";
+  } else if (response.status === 415) {
+    message = "不支持的文件格式，请上传 JPG 或 PNG 图片";
+  } else if (response.status === 503) {
+    message = "账户服务暂时不可用，请稍后重试";
+  }
   return new AccountCenterError({
     code,
-    message: uncertainPasswordResult ? "请求结果不确定，请勿自动重试" : "账户服务请求失败",
+    message,
     retryable: !uncertainPasswordResult && (response.status === 429 || response.status === 503),
     status: response.status,
   });
@@ -158,7 +168,7 @@ export function createDirectGatewayAdapter(options: DirectGatewayAdapterOptions)
   logout(reason?: LogoutReason, redirectTo?: string): Promise<LogoutResult>;
 } {
   const capabilities = Object.freeze({
-    avatarUpload: options.capabilities?.avatarUpload ?? false,
+    avatarUpload: options.capabilities?.avatarUpload ?? true,
     passwordChange: options.capabilities?.passwordChange ?? true,
   });
   const degradedReasons = Object.freeze([...(options.degradedReasons ?? [])]);

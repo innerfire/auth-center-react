@@ -838,13 +838,16 @@ function AvatarCropperModal({
   onError,
 }: AvatarCropperModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const {
     preview,
     image,
+    stageSize,
+    stageRect,
+    renderPreview,
     scale,
     setScale,
-    offset,
     dragging,
     cropping,
     error,
@@ -859,6 +862,10 @@ function AvatarCropperModal({
     },
     onError,
   });
+
+  useEffect(() => {
+    renderPreview(previewCanvasRef.current);
+  }, [renderPreview]);
 
   return (
     <>
@@ -896,7 +903,7 @@ function AvatarCropperModal({
           </>
         }
       >
-        {!preview || !image ? (
+        {!preview || !image || !stageRect ? (
           <div
             onDragOver={(event) => {
               event.preventDefault();
@@ -936,7 +943,7 @@ function AvatarCropperModal({
               选择图片
             </ActionButton>
             <p style={{ margin: 0, fontSize: 12, color: TOKENS.mutedForeground }}>
-              支持拖拽或点击上传 JPG / PNG，文件 ≤ 2 MiB
+              支持拖拽或点击上传 JPG / PNG 图片
             </p>
           </div>
         ) : (
@@ -945,45 +952,66 @@ function AvatarCropperModal({
               {...stageProps}
               style={{
                 position: "relative",
-                width: 240,
-                height: 240,
+                width: stageSize,
+                height: stageSize,
+                boxSizing: "content-box",
                 margin: "0 auto",
                 overflow: "hidden",
-                borderRadius: RADII.popover,
-                border: `1px solid ${TOKENS.border}`,
-                backgroundColor: TOKENS.muted,
+                borderRadius: 0,
+                backgroundColor: "#ffffff",
                 cursor: dragging ? "grabbing" : "grab",
                 touchAction: "none",
                 userSelect: "none",
               }}
             >
-              <img
-                src={preview}
-                alt="裁剪预览"
-                draggable={false}
+              <canvas
+                ref={previewCanvasRef}
+                role="img"
+                aria-label="裁剪预览"
                 style={{
-                  position: "absolute",
-                  top: "50%",
-                  left: "50%",
-                  maxWidth: "none",
+                  display: "block",
+                  width: stageSize,
+                  height: stageSize,
                   pointerEvents: "none",
                   userSelect: "none",
-                  width: image.naturalWidth,
-                  height: image.naturalHeight,
-                  transform: `translate(calc(-50% + ${offset.x}px), calc(-50% + ${offset.y}px)) scale(${scale})`,
                 }}
               />
               <div
                 aria-hidden="true"
+                data-crop-frame="square"
                 style={{
                   position: "absolute",
                   inset: 0,
-                  borderRadius: "9999px",
                   border: `2px solid ${accentColor}`,
-                  boxShadow: "0 0 0 9999px rgba(0, 0, 0, 0.45)",
+                  boxSizing: "border-box",
                   pointerEvents: "none",
                 }}
-              />
+              >
+                <span
+                  style={{
+                    position: "absolute",
+                    left: "33.3333%",
+                    right: "33.3333%",
+                    top: 0,
+                    bottom: 0,
+                    borderLeft: "1px solid rgba(255, 255, 255, 0.45)",
+                    borderRight: "1px solid rgba(255, 255, 255, 0.45)",
+                    boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.08)",
+                  }}
+                />
+                <span
+                  style={{
+                    position: "absolute",
+                    top: "33.3333%",
+                    bottom: "33.3333%",
+                    left: 0,
+                    right: 0,
+                    borderTop: "1px solid rgba(255, 255, 255, 0.45)",
+                    borderBottom: "1px solid rgba(255, 255, 255, 0.45)",
+                    boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.08)",
+                  }}
+                />
+              </div>
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -1001,7 +1029,7 @@ function AvatarCropperModal({
                 <input
                   type="range"
                   min={0.5}
-                  max={3}
+                  max={4}
                   step={0.01}
                   value={scale}
                   onChange={(event) => setScale(Number.parseFloat(event.target.value))}

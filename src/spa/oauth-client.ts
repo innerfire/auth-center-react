@@ -360,6 +360,8 @@ export class AccountCenterOAuthClient {
         }
         tokens = normalizeTokenSet(exchanged, this.isRefreshDisabled());
       } else {
+        const tokenEndpoint = this.config.tokenEndpoint;
+        if (!tokenEndpoint) throw new Error("OAuth tokenEndpoint is required");
         const form = new URLSearchParams({
           grant_type: "authorization_code",
           client_id: this.config.clientId,
@@ -369,7 +371,7 @@ export class AccountCenterOAuthClient {
         });
         const resourceUri = this.resourceUri?.trim();
         if (resourceUri) form.set("resource", resourceUri);
-        const response = await fetch(this.config.tokenEndpoint, {
+        const response = await fetch(tokenEndpoint, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
           body: form,
@@ -437,6 +439,8 @@ export class AccountCenterOAuthClient {
       this.store.getState().clearTokens();
       throw new Error("Authentication expired");
     }
+    const tokenEndpoint = this.config.tokenEndpoint;
+    if (!tokenEndpoint) throw new Error("OAuth tokenEndpoint is required");
     const form = new URLSearchParams({
       grant_type: "refresh_token",
       client_id: this.config.clientId,
@@ -445,7 +449,7 @@ export class AccountCenterOAuthClient {
     const resourceUri = this.resourceUri?.trim();
     if (resourceUri) form.set("resource", resourceUri);
     try {
-      const response = await fetch(this.config.tokenEndpoint, {
+      const response = await fetch(tokenEndpoint, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
         body: form,

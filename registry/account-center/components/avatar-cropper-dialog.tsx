@@ -27,13 +27,16 @@ export function AvatarCropperDialog({
   onNotify,
 }: AvatarCropperDialogProps) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const previewCanvasRef = React.useRef<HTMLCanvasElement>(null);
   const [dragOver, setDragOver] = React.useState(false);
   const {
     preview,
     image,
+    stageSize,
+    stageRect,
+    renderPreview,
     scale,
     setScale,
-    offset,
     cropping,
     error,
     selectFile,
@@ -47,6 +50,10 @@ export function AvatarCropperDialog({
     },
     onError: (message) => onNotify?.({ type: "error", message }),
   });
+
+  React.useEffect(() => {
+    renderPreview(previewCanvasRef.current);
+  }, [renderPreview]);
 
   const handleConfirm = React.useCallback(() => {
     void crop();
@@ -76,7 +83,7 @@ export function AvatarCropperDialog({
             <DialogTitle>裁剪头像</DialogTitle>
           </DialogHeader>
 
-          {!preview || !image ? (
+          {!preview || !image || !stageRect ? (
             <div
               onDragOver={(event) => {
                 event.preventDefault();
@@ -104,31 +111,30 @@ export function AvatarCropperDialog({
                 选择图片
               </Button>
               <p className="text-xs text-muted-foreground">
-                支持拖拽或点击上传 JPG / PNG，文件不超过 2 MiB
+                支持拖拽或点击上传 JPG / PNG 图片
               </p>
             </div>
           ) : (
             <div className="flex flex-col gap-4">
               <div
                 {...stageProps}
-                className="relative mx-auto h-60 w-60 cursor-grab touch-none overflow-hidden rounded-lg border border-border bg-muted select-none active:cursor-grabbing"
+                className="relative mx-auto h-60 w-60 cursor-grab touch-none overflow-hidden rounded-none bg-background select-none active:cursor-grabbing"
+                style={{ width: stageSize, height: stageSize }}
               >
-                <img
-                  src={preview}
-                  alt="裁剪预览"
-                  draggable={false}
-                  className="pointer-events-none absolute top-1/2 left-1/2 max-w-none select-none"
-                  style={{
-                    width: image.naturalWidth,
-                    height: image.naturalHeight,
-                    transform: `translate(calc(-50% + ${offset.x}px), calc(-50% + ${offset.y}px)) scale(${scale})`,
-                  }}
+                <canvas
+                  ref={previewCanvasRef}
+                  role="img"
+                  aria-label="裁剪预览"
+                  className="pointer-events-none block h-full w-full select-none"
                 />
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-full border-2 border-primary/80"
-                  style={{ boxShadow: "0 0 0 9999px rgba(0, 0, 0, 0.45)" }}
-                />
+                  data-crop-frame="square"
+                  className="pointer-events-none absolute inset-0 border-2 border-primary/80"
+                >
+                  <span className="absolute inset-y-0 left-1/3 right-1/3 border-x border-background/45" />
+                  <span className="absolute inset-x-0 top-1/3 bottom-1/3 border-y border-background/45" />
+                </div>
               </div>
 
               <div className="flex items-center gap-3">
@@ -139,7 +145,7 @@ export function AvatarCropperDialog({
                   id="account-avatar-zoom"
                   type="range"
                   min={0.5}
-                  max={3}
+                  max={4}
                   step={0.01}
                   value={scale}
                   onChange={(event) =>

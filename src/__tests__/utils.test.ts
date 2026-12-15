@@ -2,7 +2,7 @@
  * Tests for utils: validateNickname, validatePasswordChange, validateAvatarFile.
  *
  * Covers Unicode user-visible characters, whitespace trimming, MIME types,
- * and the 5 MiB size boundary.
+ * and optional maxBytes boundary.
  */
 import { describe, it, expect } from "vitest";
 import {
@@ -172,24 +172,22 @@ describe("validateAvatarFile", () => {
     expect(validateAvatarFile(makeFile("", 100))).toBe("仅支持 JPG / PNG 格式");
   });
 
-  // Size boundary: 2 MiB
-  it("accepts exactly 2 MiB", () => {
+  // Size checks (owned by Casdoor by default; optional maxBytes enforced when passed)
+  it("accepts JPEG/PNG files larger than 2 MiB by default", () => {
     expect(validateAvatarFile(makeFile("image/jpeg", 2 * 1024 * 1024))).toBeNull();
+    expect(validateAvatarFile(makeFile("image/jpeg", 2 * 1024 * 1024 + 1))).toBeNull();
+    expect(validateAvatarFile(makeFile("image/jpeg", 10 * 1024 * 1024))).toBeNull();
   });
 
-  it("rejects 2 MiB + 1 byte", () => {
-    expect(validateAvatarFile(makeFile("image/jpeg", 2 * 1024 * 1024 + 1))).toBe(
-      "文件大小不能超过 2 MiB",
-    );
-  });
-
-  it("accepts 1 byte file", () => {
+  it("accepts 1 byte file and rejects 0-byte empty file", () => {
     expect(validateAvatarFile(makeFile("image/png", 1))).toBeNull();
+    expect(validateAvatarFile(makeFile("image/png", 0))).toBe("文件内容不能为空");
   });
 
-  it("rejects a 10 MiB JPEG", () => {
-    expect(validateAvatarFile(makeFile("image/jpeg", 10 * 1024 * 1024))).toBe(
-      "文件大小不能超过 2 MiB",
+  it("enforces optional maxBytes when explicitly provided", () => {
+    expect(validateAvatarFile(makeFile("image/jpeg", 2 * 1024 * 1024), 2 * 1024 * 1024)).toBeNull();
+    expect(validateAvatarFile(makeFile("image/jpeg", 2 * 1024 * 1024 + 1), 2 * 1024 * 1024)).toBe(
+      "文件大小超出限制",
     );
   });
 });

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isRefreshTokenDisabled, resolveStorageKey, validateAccountCenterSpaConfig } from "../spa/config";
+import {
+  isRefreshTokenDisabled,
+  resolveStorageKey,
+  resolveTokenEndpoint,
+  validateAccountCenterSpaConfig,
+} from "../spa/config";
 import type { AccountCenterSpaConfig } from "../spa/types";
 
 function createConfig(allowInsecureHttp?: boolean): AccountCenterSpaConfig {
@@ -102,6 +107,27 @@ describe("validateAccountCenterSpaConfig", () => {
     expect(() => validateAccountCenterSpaConfig(config)).toThrow(
       "redirectUri must use HTTP or HTTPS",
     );
+  });
+
+  it("allows omitting tokenEndpoint and resolves to the Gateway OAuth token proxy", () => {
+    const omitted = createConfig(true);
+    delete omitted.casdoor.tokenEndpoint;
+    expect(() => validateAccountCenterSpaConfig(omitted)).not.toThrow();
+    expect(resolveTokenEndpoint(omitted)).toBe("/gateway/v1/auth/oauth/token");
+
+    expect(
+      resolveTokenEndpoint({
+        casdoor: {},
+        gateway: { baseUrl: "/gateway/" },
+      }),
+    ).toBe("/gateway/v1/auth/oauth/token");
+
+    expect(
+      resolveTokenEndpoint({
+        casdoor: { tokenEndpoint: "/custom/token" },
+        gateway: { baseUrl: "/gateway" },
+      }),
+    ).toBe("/custom/token");
   });
 
   it("allows omitting tokenEndpoint when session.exchangeCode is provided", () => {

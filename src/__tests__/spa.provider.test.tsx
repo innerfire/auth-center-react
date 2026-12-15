@@ -478,4 +478,78 @@ describe("AccountCenterCallback", () => {
     );
     expect(replace).not.toHaveBeenCalled();
   });
+
+  it("exchanges authorization code via Gateway /v1/auth/oauth/token when tokenEndpoint is omitted", async () => {
+    const current = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        origin: "http://localhost:3000",
+        pathname: "/login/callback",
+        search: "?code=gw-code&state=gw-state",
+        href: "http://localhost:3000/login/callback?code=gw-code&state=gw-state",
+        replace: vi.fn(),
+        assign: vi.fn(),
+      },
+    });
+    try {
+      const storageKey = `account-center:public-client:${crypto.randomUUID()}`;
+      sessionStorage.setItem(`${storageKey}:pkce`, JSON.stringify({
+        state: "gw-state",
+        verifier: "gw-verifier",
+        redirectTo: "/workspace",
+        createdAt: Date.now(),
+      }));
+      const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+      const jwt = `${encode({ alg: "HS256" })}.${encode({ sub: "u1", owner: "built-in" })}.sig`;
+      const fetchMock = vi.fn().mockResolvedValue(Response.json({
+        access_token: jwt,
+        refresh_token: "gw-refresh",
+        expires_in: 3600,
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const onSuccess = vi.fn();
+      render(
+        <AccountCenterProvider
+          config={{
+            storageKey,
+            casdoor: {
+              authorizationEndpoint: "https://casdoor.example.com/login/oauth/authorize",
+              clientId: "public-client",
+              applicationOwner: "built-in",
+              applicationName: "genaiw-app",
+              redirectUri: "http://localhost:3000/login/callback",
+            },
+            gateway: { baseUrl: "/gateway" },
+          }}
+        >
+          <AccountCenterCallback onSuccess={onSuccess} />
+        </AccountCenterProvider>,
+      );
+
+      await waitFor(() =>
+        expect(onSuccess).toHaveBeenCalledWith({
+          redirectTo: "/workspace",
+          organization: undefined,
+        }),
+      );
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe("/gateway/v1/auth/oauth/token");
+      expect(init.method).toBe("POST");
+      expect(init.headers).toMatchObject({
+        "Content-Type": "application/x-www-form-urlencoded",
+      });
+      const form = init.body as URLSearchParams;
+      expect(form.get("grant_type")).toBe("authorization_code");
+      expect(form.get("client_id")).toBe("public-client");
+      expect(form.get("code")).toBe("gw-code");
+      expect(form.get("redirect_uri")).toBe("http://localhost:3000/login/callback");
+      expect(form.get("code_verifier")).toBe("gw-verifier");
+      expect(form.get("client_secret")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: current });
+    }
+  });
 });

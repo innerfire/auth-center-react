@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { blobToDataUrl, validateAvatarFile } from "../utils";
 
@@ -10,8 +10,46 @@ export interface UseAvatarCropperOptions {
   onError?: (message: string) => void;
 }
 
+export interface AvatarCropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 const DEFAULT_OUTPUT_SIZE = 512;
 const DEFAULT_STAGE_SIZE = 240;
+
+function computeCropBaseSize(
+  naturalWidth: number,
+  naturalHeight: number,
+  stageSize: number,
+): { width: number; height: number } {
+  const aspect = naturalWidth / naturalHeight;
+  if (aspect > 1) {
+    return { width: stageSize, height: stageSize / aspect };
+  }
+  return { width: stageSize * aspect, height: stageSize };
+}
+
+function drawCropToCanvas(
+  context: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  stageRect: AvatarCropRect,
+  canvasSize: number,
+  stageSize: number,
+): void {
+  const ratio = canvasSize / stageSize;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvasSize, canvasSize);
+  context.drawImage(
+    image,
+    stageRect.x * ratio,
+    stageRect.y * ratio,
+    stageRect.width * ratio,
+    stageRect.height * ratio,
+  );
+}
 
 /**
  * Pure headless 1:1 avatar image validation, pan/zoom interaction, and canvas cropper hook.
@@ -27,18 +65,41 @@ export function useAvatarCropper(options: UseAvatarCropperOptions = {}) {
 
   const [preview, setPreview] = useState<string | null>(null);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [transform, setTransform] = useState({
+    scale: 1,
+    offset: { x: 0, y: 0 },
+  });
   const [dragging, setDragging] = useState(false);
   const [cropping, setCropping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dragStart = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
+  const { scale, offset } = transform;
+
+  const setScale = useCallback<React.Dispatch<React.SetStateAction<number>>>(
+    (action) => {
+      setTransform((prev) => {
+        const nextScale = typeof action === "function" ? action(prev.scale) : action;
+        if (!Number.isFinite(nextScale) || nextScale <= 0) return prev;
+        if (prev.scale > 0 && nextScale !== prev.scale) {
+          const ratio = nextScale / prev.scale;
+          return {
+            scale: nextScale,
+            offset: {
+              x: prev.offset.x * ratio,
+              y: prev.offset.y * ratio,
+            },
+          };
+        }
+        return { ...prev, scale: nextScale };
+      });
+    },
+    [],
+  );
 
   const reset = useCallback(() => {
     setPreview(null);
     setImage(null);
-    setScale(1);
-    setOffset({ x: 0, y: 0 });
+    setTransform({ scale: 1, offset: { x: 0, y: 0 } });
     setDragging(false);
     setError(null);
   }, []);
@@ -64,8 +125,7 @@ export function useAvatarCropper(options: UseAvatarCropperOptions = {}) {
         nextImage.onload = () => {
           setImage(nextImage);
           setPreview(dataUrl);
-          setScale(1);
-          setOffset({ x: 0, y: 0 });
+          setTransform({ scale: 1, offset: { x: 0, y: 0 } });
         };
         nextImage.onerror = () => {
           const msg = "无法读取图片，请重新选择";
@@ -84,34 +144,57 @@ export function useAvatarCropper(options: UseAvatarCropperOptions = {}) {
     [onError],
   );
 
+  const baseSize = useMemo(
+    () =>
+      image && image.naturalWidth > 0 && image.naturalHeight > 0
+        ? computeCropBaseSize(image.naturalWidth, image.naturalHeight, stageSize)
+        : null,
+    [image, stageSize],
+  );
+
+  const stageRect = useMemo<AvatarCropRect | null>(() => {
+    if (!baseSize) return null;
+    const width = baseSize.width * scale;
+    const height = baseSize.height * scale;
+    return {
+      x: (stageSize - width) / 2 + offset.x,
+      y: (stageSize - height) / 2 + offset.y,
+      width,
+      height,
+    };
+  }, [baseSize, offset.x, offset.y, scale, stageSize]);
+
+  const renderPreview = useCallback(
+    (canvas: HTMLCanvasElement | null) => {
+      if (!canvas || !image || !stageRect) return;
+      const dpr =
+        typeof window !== "undefined" && window.devicePixelRatio > 0
+          ? window.devicePixelRatio
+          : 1;
+      const pixelSize = Math.round(stageSize * dpr);
+      if (canvas.width !== pixelSize) canvas.width = pixelSize;
+      if (canvas.height !== pixelSize) canvas.height = pixelSize;
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      drawCropToCanvas(context, image, stageRect, pixelSize, stageSize);
+    },
+    [image, stageRect, stageSize],
+  );
+
   const getCroppedBlob = useCallback(async (): Promise<Blob | null> => {
-    if (!image) return null;
+    if (!image || !stageRect) return null;
     const canvas = document.createElement("canvas");
     canvas.width = outputSize;
     canvas.height = outputSize;
     const context = canvas.getContext("2d");
     if (!context) return null;
 
-    const imageAspect = image.naturalWidth / image.naturalHeight;
-    let drawWidth: number;
-    let drawHeight: number;
-    if (imageAspect > 1) {
-      drawHeight = outputSize * scale;
-      drawWidth = drawHeight * imageAspect;
-    } else {
-      drawWidth = outputSize * scale;
-      drawHeight = drawWidth / imageAspect;
-    }
-
-    const stageToOutput = outputSize / stageSize;
-    const x = (outputSize - drawWidth) / 2 + offset.x * stageToOutput;
-    const y = (outputSize - drawHeight) / 2 + offset.y * stageToOutput;
-    context.drawImage(image, x, y, drawWidth, drawHeight);
+    drawCropToCanvas(context, image, stageRect, outputSize, stageSize);
 
     return new Promise((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", 0.92),
     );
-  }, [image, offset.x, offset.y, outputSize, scale, stageSize]);
+  }, [image, outputSize, stageRect, stageSize]);
 
   const crop = useCallback(async (): Promise<Blob | null> => {
     setCropping(true);
@@ -147,10 +230,13 @@ export function useAvatarCropper(options: UseAvatarCropperOptions = {}) {
   const onPointerMove = useCallback(
     (event: React.PointerEvent<HTMLElement>) => {
       if (!dragging) return;
-      setOffset({
-        x: dragStart.current.ox + event.clientX - dragStart.current.x,
-        y: dragStart.current.oy + event.clientY - dragStart.current.y,
-      });
+      setTransform((prev) => ({
+        ...prev,
+        offset: {
+          x: dragStart.current.ox + event.clientX - dragStart.current.x,
+          y: dragStart.current.oy + event.clientY - dragStart.current.y,
+        },
+      }));
     },
     [dragging],
   );
@@ -167,6 +253,10 @@ export function useAvatarCropper(options: UseAvatarCropperOptions = {}) {
   return {
     preview,
     image,
+    baseSize,
+    stageSize,
+    stageRect,
+    renderPreview,
     scale,
     setScale,
     offset,

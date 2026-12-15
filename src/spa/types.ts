@@ -14,8 +14,8 @@ export interface AccountCenterCasdoorConfig {
   authorizationEndpoint: string;
   /** Explicitly allow a plain HTTP public authorization endpoint and redirectUri outside localhost. */
   allowInsecureHttp?: boolean;
-  /** Same-origin rewrite for Casdoor's token endpoint (optional only when `session.exchangeCode` is provided). */
-  tokenEndpoint: string;
+  /** Optional same-origin token endpoint override; defaults to `${gateway.baseUrl}/v1/auth/oauth/token` (pass `""` only with `session.exchangeCode`). */
+  tokenEndpoint?: string;
   /** Public OAuth client id. Never configure a client secret in a SPA. */
   clientId: string;
   /** Casdoor owner segment used by this application's front-channel logout. */

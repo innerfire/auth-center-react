@@ -17,6 +17,7 @@ import { createAccountCenterAuthStore } from "./auth-store";
 import {
   isRefreshTokenDisabled,
   resolveStorageKey,
+  resolveTokenEndpoint,
   validateAccountCenterSpaConfig,
 } from "./config";
 import { buildCasdoorLogoutUrl, createDirectGatewayAdapter } from "./direct-gateway-adapter";
@@ -124,7 +125,7 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
       capabilities:
         avatarUploadCap !== undefined || passwordChangeCap !== undefined
           ? {
-              avatarUpload: avatarUploadCap ?? false,
+              avatarUpload: avatarUploadCap ?? true,
               passwordChange: passwordChangeCap ?? true,
             }
           : undefined,
@@ -139,8 +140,12 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
       disableRefreshToken: refreshDisabled,
       deferUnauthenticatedHydration: hasExternalStatusResolver,
     });
+    const resolvedTokenEndpoint = resolveTokenEndpoint({
+      casdoor: { tokenEndpoint },
+      gateway: { baseUrl },
+    });
     const oauth = new AccountCenterOAuthClient(
-      normalizedCasdoor,
+      { ...normalizedCasdoor, tokenEndpoint: resolvedTokenEndpoint },
       resourceUri,
       store,
       storageKey,

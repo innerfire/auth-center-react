@@ -1,4 +1,8 @@
-import type { AccountCenterCasdoorConfig, AccountCenterSpaConfig } from "./types";
+import type {
+  AccountCenterCasdoorConfig,
+  AccountCenterGatewayConfig,
+  AccountCenterSpaConfig,
+} from "./types";
 
 function isSafeCasdoorPathSegment(value: string): boolean {
   return value.trim() === value
@@ -38,6 +42,23 @@ export function resolveStorageKey(
     : `account-center:${config.casdoor.clientId}`;
 }
 
+/**
+ * Resolve the effective OAuth2 token endpoint.
+ * Defaults to the Gateway OAuth2 token proxy `${gateway.baseUrl}/v1/auth/oauth/token`
+ * when `casdoor.tokenEndpoint` is omitted.
+ */
+export function resolveTokenEndpoint(
+  config: {
+    casdoor: Pick<AccountCenterCasdoorConfig, "tokenEndpoint">;
+    gateway: Pick<AccountCenterGatewayConfig, "baseUrl">;
+  },
+): string {
+  if (config.casdoor.tokenEndpoint !== undefined) {
+    return config.casdoor.tokenEndpoint;
+  }
+  return `${config.gateway.baseUrl.replace(/\/+$/u, "")}/v1/auth/oauth/token`;
+}
+
 export function validateAccountCenterSpaConfig(config: AccountCenterSpaConfig): void {
   const authorization = new URL(config.casdoor.authorizationEndpoint);
   const callback = new URL(config.casdoor.redirectUri);
@@ -62,12 +83,16 @@ export function validateAccountCenterSpaConfig(config: AccountCenterSpaConfig): 
     const resource = new URL(resourceUri);
     if (resource.hash) throw new Error("account-center gateway.resourceUri must not contain a fragment");
   }
-  const hasCustomExchange = Boolean(config.session?.exchangeCode);
-  if (!(hasCustomExchange && config.casdoor.tokenEndpoint === "") && !config.casdoor.tokenEndpoint.startsWith("/")) {
-    throw new Error("account-center casdoor.tokenEndpoint must use a same-origin rewrite path");
-  }
   if (!config.gateway.baseUrl.startsWith("/")) {
     throw new Error("account-center gateway.baseUrl must use a same-origin rewrite path");
+  }
+  const hasCustomExchange = Boolean(config.session?.exchangeCode);
+  if (
+    config.casdoor.tokenEndpoint !== undefined
+    && !(hasCustomExchange && config.casdoor.tokenEndpoint === "")
+    && !config.casdoor.tokenEndpoint.startsWith("/")
+  ) {
+    throw new Error("account-center casdoor.tokenEndpoint must use a same-origin rewrite path");
   }
   const afterLogout = config.routes?.afterLogout ?? "/login";
   if (!afterLogout.startsWith("/") || afterLogout.startsWith("//")) {

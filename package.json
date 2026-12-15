@@ -1,6 +1,6 @@
 {
   "name": "@innerfire/auth-center-react",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Headless React SPA account center SDK for Casdoor PKCE, multi-tenant isolation, encrypted token store, and Gateway auth.",
   "type": "module",
   "license": "MIT",

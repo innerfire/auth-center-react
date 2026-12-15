@@ -52,12 +52,15 @@ export function validatePasswordChange(
 /**
  * Validate an image File for avatar upload:
  *  - type JPEG/PNG
- *  - original file ≤ 2 MiB
+ *  - non-empty file (business max size is owned by Casdoor unless `maxBytes` is explicitly passed)
  */
-export function validateAvatarFile(file: File): string | null {
+export function validateAvatarFile(file: File, maxBytes?: number): string | null {
   const allowed = ["image/jpeg", "image/png"];
   if (!allowed.includes(file.type)) return "仅支持 JPG / PNG 格式";
-  if (file.size > 2 * 1024 * 1024) return "文件大小不能超过 2 MiB";
+  if (file.size <= 0) return "文件内容不能为空";
+  if (typeof maxBytes === "number" && maxBytes > 0 && file.size > maxBytes) {
+    return "文件大小超出限制";
+  }
   return null;
 }
 

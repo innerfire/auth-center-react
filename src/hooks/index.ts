@@ -25,4 +25,4 @@ export type { UseEditProfileFormOptions } from "./use-edit-profile-form";
 export { useChangePasswordForm } from "./use-change-password-form";
 export type { UseChangePasswordFormOptions } from "./use-change-password-form";
 export { useAvatarCropper } from "./use-avatar-cropper";
-export type { UseAvatarCropperOptions } from "./use-avatar-cropper";
+export type { UseAvatarCropperOptions, AvatarCropRect } from "./use-avatar-cropper";

@@ -39,6 +39,7 @@ export {
   createDirectGatewayAdapter,
   sanitizeSameOriginRedirect,
   validateAccountCenterSpaConfig,
+  resolveTokenEndpoint,
   isRefreshTokenDisabled,
   resolveStorageKey,
   decodeJwtPayload,
@@ -109,6 +110,7 @@ export type {
   UseEditProfileFormOptions,
   UseChangePasswordFormOptions,
   UseAvatarCropperOptions,
+  AvatarCropRect,
 } from "./hooks";
 
 // ─── Utils ──────────────────────────────────────────────────────

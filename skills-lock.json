@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "clean-ia": {
+      "commit": "c0131fd5207090f8058fb99b675f9760f06aae28",
+      "computedHash": "da764f675f3a3c0741ddfa5560f1fa42caa1f32c28dfaa22d10e8d29f53f9174",
+      "skillPath": "skills/clean-ia/SKILL.md",
+      "source": "atlantis-mk/atlas-skills",
+      "sourceType": "github"
+    },
+    "ux-simplifier": {
+      "commit": "c0131fd5207090f8058fb99b675f9760f06aae28",
+      "computedHash": "3bcfb7cb21a8fbe975437607fc001d537437230a98c2e380861b5a3ca43516c1",
+      "skillPath": "skills/ux-simplifier/SKILL.md",
+      "source": "atlantis-mk/atlas-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

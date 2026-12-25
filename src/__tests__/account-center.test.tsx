@@ -622,7 +622,7 @@ describe("Headless AccountCenter hooks", () => {
 
       const previewCanvas = await screen.findByRole("img", { name: "裁剪预览" });
       expect(previewCanvas.tagName).toBe("CANVAS");
-      expect(drawImage).toHaveBeenCalled();
+      await waitFor(() => expect(drawImage).toHaveBeenCalled());
 
       const cropFrame = document.querySelector('[data-crop-frame="square"]') as HTMLElement | null;
       expect(cropFrame).not.toBeNull();

@@ -88,7 +88,7 @@ describe("AccountCenterProvider unauthorized termination & multi-tenant switchin
       method: "POST",
     }));
     expect(assign).not.toHaveBeenCalled();
-    await waitFor(() => expect(localStorage.length).toBeGreaterThan(0));
+    expect(localStorage.getItem("account-center:cipher:provider-unauthorized-test")).toBeNull();
     view.unmount();
   });
 
@@ -126,9 +126,24 @@ describe("AccountCenterProvider unauthorized termination & multi-tenant switchin
   });
 
   it("preserves non-root redirect target on unauthorized termination and flushes persistence before replace", async () => {
-    let storageCountAtReplace = 0;
+    const storageKey = "provider-unauthorized-redirect-test";
+    const cipherKey = `account-center:cipher:${storageKey}`;
+    localStorage.setItem(cipherKey, JSON.stringify({
+      version: 0,
+      raw: JSON.stringify({
+        state: {
+          tokens: {
+            accessToken: "stale-access-token",
+            tokenType: "Bearer",
+            expiresAt: Date.now() + 60_000,
+          },
+        },
+        version: 0,
+      }),
+    }));
+    let storedAtReplace: string | null = "uninitialized";
     const replace = vi.fn<(url: string) => void>(() => {
-      storageCountAtReplace = localStorage.length;
+      storedAtReplace = localStorage.getItem(cipherKey);
     });
     const assign = vi.fn();
     Object.defineProperty(window, "location", {
@@ -147,7 +162,7 @@ describe("AccountCenterProvider unauthorized termination & multi-tenant switchin
     vi.stubGlobal("fetch", fetchMock);
 
     const view = render(
-      <AccountCenterProvider config={createSpaConfig({ storageKey: "provider-unauthorized-redirect-test" })}>
+      <AccountCenterProvider config={createSpaConfig({ storageKey })}>
         <div>child</div>
       </AccountCenterProvider>,
     );
@@ -162,15 +177,30 @@ describe("AccountCenterProvider unauthorized termination & multi-tenant switchin
     expect(serviceUrl.pathname).toBe("/login");
     expect(serviceUrl.searchParams.get("reason")).toBe("unauthorized");
     expect(serviceUrl.searchParams.get("redirect")).toBe("/chat/agent-1/session-1?foo=bar");
-    expect(storageCountAtReplace).toBeGreaterThan(0);
+    expect(storedAtReplace).toBeNull();
     view.unmount();
   });
 
   it("strips sessionId and preserves agent path on explicit logout and flushes persistence before assign", async () => {
-    let storageCountAtAssign = 0;
+    const storageKey = "provider-explicit-logout-redirect-test";
+    const cipherKey = `account-center:cipher:${storageKey}`;
+    localStorage.setItem(cipherKey, JSON.stringify({
+      version: 0,
+      raw: JSON.stringify({
+        state: {
+          tokens: {
+            accessToken: "stale-access-token",
+            tokenType: "Bearer",
+            expiresAt: Date.now() + 60_000,
+          },
+        },
+        version: 0,
+      }),
+    }));
+    let storedAtAssign: string | null = "uninitialized";
     const replace = vi.fn();
     const assign = vi.fn<(url: string) => void>(() => {
-      storageCountAtAssign = localStorage.length;
+      storedAtAssign = localStorage.getItem(cipherKey);
     });
     Object.defineProperty(window, "location", {
       configurable: true,
@@ -189,7 +219,7 @@ describe("AccountCenterProvider unauthorized termination & multi-tenant switchin
     vi.stubGlobal("fetch", fetchMock);
 
     render(
-      <AccountCenterProvider config={createSpaConfig({ storageKey: "provider-explicit-logout-redirect-test" })}>
+      <AccountCenterProvider config={createSpaConfig({ storageKey })}>
         <LogoutButton />
       </AccountCenterProvider>,
     );
@@ -202,7 +232,7 @@ describe("AccountCenterProvider unauthorized termination & multi-tenant switchin
     expect(serviceUrl.pathname).toBe("/login");
     expect(serviceUrl.searchParams.get("reason")).toBe("logout");
     expect(serviceUrl.searchParams.get("redirect")).toBe("/chat/agent-1");
-    expect(storageCountAtAssign).toBeGreaterThan(0);
+    expect(storedAtAssign).toBeNull();
   });
 
   it("reactively rebuilds store, oauth client, and storageKey when organization changes and resets unauthorized guard", async () => {
@@ -348,6 +378,68 @@ describe("AccountCenterProvider unauthorized termination & multi-tenant switchin
     fireEvent.click(screen.getByRole("button", { name: "logout" }));
     await waitFor(() => expect(clearExternalSession).toHaveBeenCalledOnce());
     await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+  });
+
+  it("prevents stale resolveExternalStatus from overwriting external callback authentication", async () => {
+    const current = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        origin: "http://localhost:3000",
+        pathname: "/login/callback",
+        search: "?code=bff-code&state=bff-state",
+        href: "http://localhost:3000/login/callback?code=bff-code&state=bff-state",
+        replace: vi.fn(),
+        assign: vi.fn(),
+      },
+    });
+    try {
+      const storageKey = `external-race-${crypto.randomUUID()}`;
+      sessionStorage.setItem(`${storageKey}:pkce`, JSON.stringify({
+        state: "bff-state",
+        verifier: "bff-verifier",
+        redirectTo: "/dashboard",
+        createdAt: Date.now(),
+      }));
+
+      let finishProbe!: (status: "authenticated" | "unauthenticated") => void;
+      const resolveExternalStatus = vi.fn(() => new Promise<"authenticated" | "unauthenticated">((resolve) => {
+        finishProbe = resolve;
+      }));
+      const exchangeCode = vi.fn().mockResolvedValue({ mode: "external" as const });
+      const onSuccess = vi.fn();
+
+      function StatusProbe() {
+        const { status } = useAccountCenterAuth();
+        return <span data-testid="bff-status">{status}</span>;
+      }
+
+      render(
+        <AccountCenterProvider
+          config={createSpaConfig({
+            storageKey,
+            session: { resolveExternalStatus, exchangeCode },
+          })}
+        >
+          <StatusProbe />
+          <AccountCenterCallback onSuccess={onSuccess} />
+        </AccountCenterProvider>,
+      );
+
+      await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce());
+      expect(screen.getByTestId("bff-status")).toHaveTextContent("authenticated");
+
+      // Even if a probe resolves late as unauthenticated, status must stay authenticated.
+      if (finishProbe) {
+        await act(async () => {
+          finishProbe("unauthenticated");
+        });
+      }
+      expect(screen.getByTestId("bff-status")).toHaveTextContent("authenticated");
+      expect(localStorage.getItem(`account-center:cipher:${storageKey}`)).toBeNull();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: current });
+    }
   });
 });
 

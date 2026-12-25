@@ -1,5 +1,3 @@
-import type { StateStorage } from "zustand/middleware";
-
 const DATABASE_NAME = "account-center-vault";
 const DATABASE_VERSION = 1;
 const KEY_STORE = "keys";
@@ -96,56 +94,122 @@ function getEncryptionKey(keyName: string): Promise<CryptoKey> {
   return pending;
 }
 
-export interface EncryptedStateStorage extends StateStorage {
+export interface EncryptedStorage {
+  read(): Promise<string | null>;
+  write(value: string): Promise<void>;
+  remove(): Promise<void>;
   flush(): Promise<void>;
 }
 
+function isPlainRecord(value: unknown): value is PlainRecord {
+  return (
+    Boolean(value)
+    && typeof value === "object"
+    && (value as PlainRecord).version === 0
+    && typeof (value as PlainRecord).raw === "string"
+  );
+}
+
+function isCipherRecord(value: unknown): value is CipherRecord {
+  return (
+    Boolean(value)
+    && typeof value === "object"
+    && (value as CipherRecord).version === 1
+    && typeof (value as CipherRecord).iv === "string"
+    && typeof (value as CipherRecord).ciphertext === "string"
+  );
+}
+
+function isCorruptDataError(error: unknown): boolean {
+  if (error instanceof SyntaxError) return true;
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: unknown }).name;
+  return (
+    name === "SyntaxError"
+    || name === "OperationError"
+    || name === "InvalidCharacterError"
+    || name === "DataError"
+  );
+}
+
 /**
- * Zustand StateStorage backed by AES-GCM ciphertext in localStorage.
+ * Storage backed by AES-GCM ciphertext in localStorage.
  * The non-extractable AES key is stored separately as a CryptoKey in IndexedDB.
  * This protects tokens at rest, but cannot protect them from executing XSS.
  */
-export function createEncryptedStateStorage(vaultName: string): EncryptedStateStorage {
+export function createEncryptedStateStorage(vaultName: string): EncryptedStorage {
   const storageKey = `${CIPHER_PREFIX}${vaultName}`;
   let writeChain = Promise.resolve();
 
+  function enqueueWrite(task: () => void | Promise<void>): Promise<void> {
+    const next = writeChain.catch(() => undefined).then(task);
+    writeChain = next;
+    return next;
+  }
+
+  function removeIfUnchanged(expectedSerialized: string): Promise<void> {
+    return enqueueWrite(() => {
+      if (typeof window !== "undefined" && window.localStorage.getItem(storageKey) === expectedSerialized) {
+        window.localStorage.removeItem(storageKey);
+      }
+    }).catch(() => undefined);
+  }
+
   return {
-    async getItem(): Promise<string | null> {
+    async read(): Promise<string | null> {
       if (typeof window === "undefined") return null;
       const serialized = window.localStorage.getItem(storageKey);
       if (!serialized) return null;
+
+      let record: unknown;
       try {
-        const record = JSON.parse(serialized);
-        if (record && record.version === 0 && typeof record.raw === "string") {
-          return record.raw;
+        record = JSON.parse(serialized);
+      } catch (error) {
+        if (isCorruptDataError(error)) {
+          await removeIfUnchanged(serialized);
         }
-        if (record && record.version === 1 && typeof record.iv === "string" && typeof record.ciphertext === "string") {
-          if (!isSubtleCryptoSupported()) {
-            return null;
-          }
-          const key = await getEncryptionKey(vaultName);
+        return null;
+      }
+
+      if (isPlainRecord(record)) {
+        return record.raw;
+      }
+
+      if (isCipherRecord(record)) {
+        if (!isSubtleCryptoSupported()) {
+          return null;
+        }
+        let key: CryptoKey;
+        try {
+          key = await getEncryptionKey(vaultName);
+        } catch {
+          // Transient IndexedDB/key errors must not delete ciphertext at rest.
+          return null;
+        }
+        try {
           const plaintext = await crypto.subtle.decrypt(
             { name: "AES-GCM", iv: base64ToBytes(record.iv) },
             key,
             base64ToBytes(record.ciphertext),
           );
           return new TextDecoder().decode(plaintext);
+        } catch (error) {
+          if (isCorruptDataError(error)) {
+            await removeIfUnchanged(serialized);
+          }
+          return null;
         }
-        if (record && typeof record === "object" && ("state" in record || "version" in record)) {
-          return serialized;
-        }
-        return null;
-      } catch {
-        if (typeof window !== "undefined") {
-          window.localStorage.removeItem(storageKey);
-        }
-        return null;
       }
+
+      if (record && typeof record === "object" && ("state" in record || "version" in record)) {
+        return serialized;
+      }
+      return null;
     },
 
-    async setItem(_name: string, value: string): Promise<void> {
-      if (typeof window === "undefined") return;
-      writeChain = writeChain.catch(() => undefined).then(async () => {
+    write(value: string): Promise<void> {
+      if (typeof window === "undefined") return Promise.resolve();
+      return enqueueWrite(async () => {
         if (!isSubtleCryptoSupported()) {
           const record: PlainRecord = {
             version: 0,
@@ -169,18 +233,21 @@ export function createEncryptedStateStorage(vaultName: string): EncryptedStateSt
         };
         window.localStorage.setItem(storageKey, JSON.stringify(record));
       });
-      await writeChain;
     },
 
-    async removeItem(): Promise<void> {
-      writeChain = writeChain.catch(() => undefined).then(() => {
+    remove(): Promise<void> {
+      if (typeof window === "undefined") return Promise.resolve();
+      return enqueueWrite(() => {
         if (typeof window !== "undefined") window.localStorage.removeItem(storageKey);
       });
-      await writeChain;
     },
 
-    flush(): Promise<void> {
-      return writeChain.catch(() => undefined);
+    async flush(): Promise<void> {
+      let pending: Promise<void>;
+      do {
+        pending = writeChain;
+        await pending.catch(() => undefined);
+      } while (pending !== writeChain);
     },
   };
 }

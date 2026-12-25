@@ -242,38 +242,34 @@ export function AccountCenterProvider({ config, children }: AccountCenterProvide
     let cancelled = false;
 
     const runResolve = async () => {
+      const before = resources.store.getState();
+      if (before.tokens || before.status !== "hydrating") return;
       try {
         const resolved = await resolver();
         if (cancelled) return;
+        const current = resources.store.getState();
+        if (current.tokens || current.status !== "hydrating") return;
         if (resolved === "authenticated") {
-          if (!resources.store.getState().tokens) {
-            resources.store.getState().setExternalAuthenticated();
-          }
+          current.setExternalAuthenticated();
           return;
         }
-        if (!resources.store.getState().tokens) {
-          resources.store.getState().clearTokens();
-        }
+        current.clearTokens();
       } catch {
-        if (!cancelled && !resources.store.getState().tokens) {
-          resources.store.getState().clearTokens();
+        if (cancelled) return;
+        const current = resources.store.getState();
+        if (!current.tokens && current.status === "hydrating") {
+          current.clearTokens();
         }
       }
     };
 
-    if (resources.store.persist.hasHydrated()) {
-      void runResolve();
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const unsubHydrate = resources.store.persist.onFinishHydration(() => {
-      void runResolve();
+    void resources.store.whenHydrated().then(() => {
+      if (!cancelled) {
+        void runResolve();
+      }
     });
     return () => {
       cancelled = true;
-      unsubHydrate();
     };
   }, [hasExternalStatusResolver, resources]);
 

@@ -2,7 +2,7 @@
 import "fake-indexeddb/auto";
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAccountCenterAuthStore } from "../spa/auth-store";
+import { createAccountCenterAuthStore, type AccountCenterAuthStore } from "../spa/auth-store";
 import { AccountCenterOAuthClient } from "../spa/oauth-client";
 import type { AccountCenterCasdoorConfig, AccountCenterSessionBridge } from "../spa/types";
 
@@ -28,8 +28,13 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
 
+const createdStores: AccountCenterAuthStore[] = [];
+
 afterEach(async () => {
-  await vi.waitFor(() => expect(localStorage.length).toBeGreaterThan(0));
+  await Promise.all(
+    createdStores.map((store) => store.whenHydrated().then(() => store.flushPersistence())),
+  );
+  createdStores.length = 0;
   vi.unstubAllGlobals();
 });
 
@@ -55,6 +60,7 @@ function createClient(
         ? casdoorConfig.disableRefreshToken
         : Boolean(casdoorConfig.organization?.trim()),
   });
+  createdStores.push(store);
   const client = new AccountCenterOAuthClient(
     casdoorConfig,
     resourceUri,

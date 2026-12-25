@@ -406,6 +406,7 @@ export class AccountCenterOAuthClient {
       return { handled: true, redirectTo: target, organization: pendingOrganization };
     } catch (error) {
       this.store.getState().clearTokens();
+      await this.store.flushPersistence();
       throw error;
     }
   }
